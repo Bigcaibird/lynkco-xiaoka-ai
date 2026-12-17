@@ -110,16 +110,25 @@ PY
 echo "==> [4/6] Rebuilding APK with apktool..."
 "$APKTOOL" b "$WORK/dec" -o "$WORK/rebuilt.apk" >/dev/null
 
-echo "==> [5/6] Injecting classes5.dex..."
-python3 - "$WORK/rebuilt.apk" "$WORK/dex/classes.dex" <<'PY'
+echo "==> [5/6] Injecting classes5.dex & lossless DEFLATE-9 size optimization..."
+python3 - "$WORK/rebuilt.apk" "$WORK/dex/classes.dex" "$WORK/opt.apk" <<'PY'
 import sys, zipfile
-apk_path, dex_path = sys.argv[1], sys.argv[2]
-with zipfile.ZipFile(apk_path, "a", compression=zipfile.ZIP_DEFLATED) as zf:
-    zf.write(dex_path, "classes5.dex")
+src_apk, dex_path, dst_apk = sys.argv[1], sys.argv[2], sys.argv[3]
+# Keep resources.arsc and already-compressed media stored; DEFLATE-9 compress .so & .dex (extractNativeLibs=true).
+STORE_EXTS = (".arsc", ".png", ".jpg", ".jpeg", ".webp", ".ogg", ".mp3", ".wav", ".aac", ".mp4")
+with zipfile.ZipFile(src_apk, "r") as zin, zipfile.ZipFile(dst_apk, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zout:
+    for info in zin.infolist():
+        data = zin.read(info.filename)
+        low = info.filename.lower()
+        comp = zipfile.ZIP_STORED if low.endswith(STORE_EXTS) else zipfile.ZIP_DEFLATED
+        zinfo = zipfile.ZipInfo(info.filename, date_time=info.date_time)
+        zinfo.compress_type = comp
+        zout.writestr(zinfo, data, compress_type=comp, compresslevel=9 if comp == zipfile.ZIP_DEFLATED else None)
+    zout.write(dex_path, "classes5.dex", compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
 PY
 
 echo "==> [6/6] Zipaligning & signing with platform key..."
-"$ZIPALIGN" -f 4 "$WORK/rebuilt.apk" "$WORK/aligned.apk"
+"$ZIPALIGN" -f 4 "$WORK/opt.apk" "$WORK/aligned.apk"
 "$APKSIGNER" sign --key "$KEY" --cert "$CERT" --out "$OUT_APK" "$WORK/aligned.apk"
 "$APKSIGNER" verify "$OUT_APK"
 
