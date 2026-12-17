@@ -216,6 +216,29 @@ def main() -> None:
         "Hook 11: XKSystemLogic.handleVRwakeupMsg (Cloud ASR start)",
     )
 
+    # Hook 12: XKFlowWindowManager invalid window type (-1) fallback to TYPE_APPLICATION_OVERLAY (2038)
+    flow_smali = None
+    for d in ("smali", "smali_classes2", "smali_classes3", "smali_classes4"):
+        cand = os.path.join(dec, d, "com/ecarx/xiaoka/domain/flow/XKFlowWindowManager.smali")
+        if os.path.isfile(cand):
+            flow_smali = cand
+            break
+    if not flow_smali:
+        raise RuntimeError("XKFlowWindowManager.smali not found")
+    patch_once(
+        flow_smali,
+        "    invoke-interface {v0, v2}, Lcom/ecarx/xui/adaptapi/policy/IWindowManagerPolicy;->getWindowTypeByCode(Ljava/lang/String;)I\n\n"
+        "    move-result v0\n\n"
+        "    iput v0, v1, Landroid/view/WindowManager$LayoutParams;->type:I",
+        "    invoke-interface {v0, v2}, Lcom/ecarx/xui/adaptapi/policy/IWindowManagerPolicy;->getWindowTypeByCode(Ljava/lang/String;)I\n\n"
+        "    move-result v0\n\n"
+        "    if-gtz v0, :ai_valid_wtype\n\n"
+        "    const/16 v0, 0x7f6\n\n"
+        "    :ai_valid_wtype\n"
+        "    iput v0, v1, Landroid/view/WindowManager$LayoutParams;->type:I",
+        "Hook 12: XKFlowWindowManager windowType <= 0 fallback (2038)",
+    )
+
     if avd_no_native:
         vr_smali = os.path.join(dec, "smali_classes2/com/ecarx/xiaoka/service/voice/VrService.smali")
         patch_once(

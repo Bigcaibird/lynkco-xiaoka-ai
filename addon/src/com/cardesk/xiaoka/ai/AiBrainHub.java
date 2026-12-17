@@ -348,14 +348,8 @@ public final class AiBrainHub {
                     @Override
                     public void onPartialText(String fullSoFar) {
                         if (turnId != sTurnSeq.get()) return;
-                        // E03 XKFlowWindowManager appends a new RecyclerView item per BaseEvent;
-                        // avoid duplicate streaming bubbles by rendering the complete reply once in onComplete.
-                        if (!StockBridge.isE03()) {
-                            String cleanPartial = sanitizeLlmReply(fullSoFar);
-                            if (!TextUtils.isEmpty(cleanPartial)) {
-                                StockBridge.showAiBubbleText(cleanPartial);
-                            }
-                        }
+                        // Both 820A and E03 XKFlowWindowManager append a new RecyclerView item per BaseEvent;
+                        // avoid duplicate streaming bubbles by rendering "思考中..." once and final reply in onComplete.
                     }
 
                     @Override
@@ -543,13 +537,30 @@ public final class AiBrainHub {
                             StockBridge.applyCustomWakeupWord(word);
                         }
                     } else if ("ask".equals(op)) {
-                        String text = intent.getStringExtra("text");
+                        final String text = intent.getStringExtra("text");
                         int seat = intent.getIntExtra("seat", 1);
                         if (!TextUtils.isEmpty(text)) {
                             sLastMicPosition = seat;
                             StockBridge.openFlowWindow();
-                            StockBridge.showAsrBubbleText(text);
-                            onAsrText(text, 2);
+                            if (!StockBridge.isE03()) {
+                                // 820A XKFlowWindowManager requires at least 1 TTS item in adapter before ASR item.
+                                MAIN.postDelayed(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        StockBridge.showAiBubbleText("小咔 AI 已就绪");
+                                    }
+                                }, 120L);
+                                MAIN.postDelayed(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        StockBridge.showAsrBubbleText(text);
+                                        onAsrText(text, 2);
+                                    }
+                                }, 260L);
+                            } else {
+                                StockBridge.showAsrBubbleText(text);
+                                onAsrText(text, 2);
+                            }
                         }
                     } else if ("asr_test".equals(op)) {
                         // Synthetic 0.5s 16kHz PCM upload test for Cloud ASR end-to-end verification
