@@ -82,7 +82,7 @@ ls -lh "$WORK/dex/classes.dex"
 echo "==> [2/6] Decoding base AIXiaokaGUI.apk (keep raw resources intact)..."
 "$APKTOOL" d -f -r "$BASE_APK" -o "$WORK/dec" >/dev/null
 
-echo "==> [3/6] Applying minimal smali hooks..."
+echo "==> [3/6] Applying minimal smali hooks & bumping versionCode..."
 if [ "$STRIP_32BIT" = "1" ]; then
   echo "    (AVD arm64-only mode: stripping lib/armeabi-v7a + VrService no-native guard)"
   python3 "$SCRIPT_DIR/patches/apply_hooks.py" "$WORK/dec" --avd-no-native
@@ -90,6 +90,22 @@ if [ "$STRIP_32BIT" = "1" ]; then
 else
   python3 "$SCRIPT_DIR/patches/apply_hooks.py" "$WORK/dec"
 fi
+
+# Bump binary AXML versionCode (986 -> 20990101) without touching resources.arsc,
+# so real 820A head units can install via plain `adb install -r` (no `-d` needed).
+NEW_VER_CODE="${VERSION_CODE:-20990101}"
+python3 - "$WORK/dec/AndroidManifest.xml" "$NEW_VER_CODE" <<'PY'
+import struct, sys
+p, new_code = sys.argv[1], int(sys.argv[2])
+data = bytearray(open(p, "rb").read())
+pat = struct.pack("<II", 0x10000008, 986)
+count = data.count(pat)
+assert count == 1, f"Expected 1 versionCode=986 entry in binary AndroidManifest.xml, found {count}"
+idx = data.find(pat)
+data[idx:idx+8] = struct.pack("<II", 0x10000008, new_code)
+open(p, "wb").write(data)
+print(f"  [OK] Bumped binary AndroidManifest.xml versionCode: 986 -> {new_code}")
+PY
 
 echo "==> [4/6] Rebuilding APK with apktool..."
 "$APKTOOL" b "$WORK/dec" -o "$WORK/rebuilt.apk" >/dev/null

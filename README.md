@@ -38,8 +38,8 @@ bash build-patch.sh /path/to/AIXiaokaGUI.apk /path/to/platform.pk8 /path/to/plat
 ## 安装、配置与回滚
 
 ```bash
-# 1. 安装补丁版小咔（平台签名覆盖安装，不动 /system）
-adb install -r -d dist/AIXiaokaGUI_ai_v1.apk
+# 1. 安装补丁版小咔（versionCode 已升至 20990101，直接 -r 覆盖升级，无需 -d，不动 /system）
+adb install -r dist/AIXiaokaGUI_ai_v1.apk
 
 # 2. 推送热配置文件（填入你的 api_key / model / custom_wuw）
 adb shell mkdir -p /sdcard/xiaoka_ai
