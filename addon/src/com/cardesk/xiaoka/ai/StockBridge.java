@@ -182,10 +182,13 @@ public final class StockBridge {
         if (TextUtils.isEmpty(text)) return;
         try {
             if (sIsE03) {
-                Class<?> cls = Class.forName("com.ecarx.xiaoka.EasServiceManager");
-                Object mgr = cls.getMethod("getInstance").invoke(null);
-                cls.getMethod("sendAppControlMsg", String.class).invoke(mgr, text);
-                Log.i(TAG, "E03 sendTextToNlu (EasServiceManager): " + text);
+                Context ctx = sAppContext;
+                if (ctx == null) return;
+                Intent intent = new Intent("ecarx.intent.action.ECARX_TEXT_TO_NLU");
+                intent.setPackage("com.ecarx.xiaoka");
+                intent.putExtra("msg", text);
+                ctx.sendBroadcast(intent);
+                Log.i(TAG, "E03 sendTextToNlu (ECARX_TEXT_TO_NLU -> XSFEASVRService): " + text);
                 return;
             }
             Class<?> cls = Class.forName("com.ecarx.xiaoka.base.logic.XKSystemLogic");
