@@ -71,8 +71,10 @@ public final class AiIntentArbiter {
             return Decision.ALLOW_STOCK_WITH_FALLBACK;
         }
 
-        // Multi-intent or fuzzy comfort or QA/knowledge -> eager launch LLM
-        if (MULTI_INTENT_CONNECTORS.matcher(t).matches() || SMART_QA_OR_FUZZY.matcher(t).matches()) {
+        // Multi-intent (connectors or comma/pause separated multi-commands) or fuzzy comfort / QA -> eager LLM
+        boolean multiPunctuation = t.length() >= 6
+                && (t.contains("，") || t.contains(",") || t.contains("、"));
+        if (multiPunctuation || MULTI_INTENT_CONNECTORS.matcher(t).matches() || SMART_QA_OR_FUZZY.matcher(t).matches()) {
             return Decision.EAGER_LLM;
         }
 

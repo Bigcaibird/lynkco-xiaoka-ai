@@ -350,8 +350,11 @@ public final class AiBrainHub {
                         if (turnId != sTurnSeq.get()) return;
                         // E03 XKFlowWindowManager appends a new RecyclerView item per BaseEvent;
                         // avoid duplicate streaming bubbles by rendering the complete reply once in onComplete.
-                        if (!StockBridge.isE03() && !TextUtils.isEmpty(fullSoFar)) {
-                            StockBridge.showAiBubbleText(fullSoFar);
+                        if (!StockBridge.isE03()) {
+                            String cleanPartial = sanitizeLlmReply(fullSoFar);
+                            if (!TextUtils.isEmpty(cleanPartial)) {
+                                StockBridge.showAiBubbleText(cleanPartial);
+                            }
                         }
                     }
 
@@ -359,7 +362,8 @@ public final class AiBrainHub {
                     public void onComplete(String finalReply, List<LlmClient.ToolCall> toolCalls) {
                         if (turnId != sTurnSeq.get()) return;
                         String toolSummary = executeToolCalls(toolCalls);
-                        String spoken = !TextUtils.isEmpty(finalReply) ? finalReply : toolSummary;
+                        String cleanReply = sanitizeLlmReply(finalReply);
+                        String spoken = !TextUtils.isEmpty(cleanReply) ? cleanReply : toolSummary;
                         if (TextUtils.isEmpty(spoken)) {
                             spoken = "已为您处理完成。";
                         }
@@ -400,14 +404,23 @@ public final class AiBrainHub {
                     JSONArray arr = args.optJSONArray("commands");
                     if (arr != null && arr.length() > 0) {
                         String[] cmds = new String[arr.length()];
+                        StringBuilder joined = new StringBuilder();
                         for (int i = 0; i < arr.length(); i++) {
-                            cmds[i] = arr.optString(i, "");
+                            cmds[i] = arr.optString(i, "").trim();
+                            if (!TextUtils.isEmpty(cmds[i])) {
+                                if (joined.length() > 0) joined.append("、");
+                                joined.append(cmds[i]);
+                            }
                         }
                         dispatchSequentialNluCommands(cmds);
-                        summary.append("好的，已为您执行。");
+                        if (joined.length() > 0) {
+                            summary.append("好的，已为您执行：").append(joined).append("。");
+                        } else {
+                            summary.append("好的，已为您执行。");
+                        }
                     }
                 } else if ("amap_navigate".equals(tc.name)) {
-                    String poi = args.optString("poi", "");
+                    String poi = args.optString("poi", args.optString("poi_name", ""));
                     if (!TextUtils.isEmpty(poi)) {
                         StockBridge.sendAmapNavigate(poi, 0.0, 0.0);
                         summary.append("正在为您导航到").append(poi).append("。");
@@ -425,6 +438,22 @@ public final class AiBrainHub {
             }
         }
         return summary.toString();
+    }
+
+    /** Strip leaked tool_call / think XML tags and stray JSON punctuation from models like Qwen2.5. */
+    private static String sanitizeLlmReply(String raw) {
+        if (TextUtils.isEmpty(raw)) return "";
+        String s = raw;
+        s = s.replaceAll("(?s)<tool_call>.*?</tool_call>", "");
+        s = s.replaceAll("(?s)<think>.*?</think>", "");
+        s = s.replaceAll("</?tool_call>", "");
+        s = s.replaceAll("</?think>", "");
+        s = s.trim();
+        // If only stray JSON brackets/punctuation remain (e.g. "}" or "}]"), treat as empty
+        if (s.replaceAll("[\\s\\{\\}\\[\\],:;\"']+", "").isEmpty()) {
+            return "";
+        }
+        return s;
     }
 
     private static void executeSceneMacro(String macroName) {
