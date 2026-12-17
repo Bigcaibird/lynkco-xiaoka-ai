@@ -1,0 +1,23 @@
+{
+  "enabled": true,
+  "api_base_url": "https://api.deepseek.com/v1/chat/completions",
+  "api_key": "",
+  "model": "deepseek-chat",
+  "system_prompt": "你是领克820A车载智能语音助手。回答必须口语化、自然、简洁，不输出Markdown符号。涉及车控/音乐/导航时优先调用工具；行驶中每次回复尽量控制在40字以内。",
+  "custom_wuw": "贾维斯",
+  "custom_wuw_direct_llm": true,
+  "eager_smart_path": true,
+  "continuous_dialog_sec": 8,
+  "driving_brief_speed_kmh": 5,
+  "tts_mode": "stock",
+  "tts_url": "",
+  "tts_api_key": "",
+  "tts_model": "tts-1",
+  "tts_voice": "alloy",
+  "scene_macros": {
+    "午休模式": ["关闭所有车窗", "关闭遮阳帘", "空调调到24度", "暂停播放"],
+    "透气模式": ["打开主驾车窗", "打开天窗", "切换外循环"],
+    "清爽模式": ["打开空调", "空调调到22度", "打开主驾座椅通风"],
+    "温暖模式": ["打开空调", "空调调到26度", "打开主驾座椅加热"]
+  }
+}

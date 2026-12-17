@@ -1,0 +1,426 @@
+package com.cardesk.xiaoka.ai;
+
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.TextUtils;
+import android.util.Log;
+import android.widget.Toast;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/**
+ * Central entry point invoked by the 5 minimal smali hooks inside AIXiaokaGUI.
+ * Zero extra processes; runs inside com.ecarx.xiaoka.
+ */
+public final class AiBrainHub {
+    private static final String TAG = "XiaokaAI.Hub";
+    public static final String ACTION_AI_CMD = "com.cardesk.xiaoka.AI_CMD";
+
+    private static final ExecutorService LLM_EXEC = Executors.newSingleThreadExecutor();
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final AtomicInteger sTurnSeq = new AtomicInteger(0);
+
+    private static volatile boolean sInitialized = false;
+    private static volatile int sLastMicPosition = 1; // 1=driver, 2=copilot
+    private static volatile String sLastWuwWord = "";
+    private static volatile boolean sForceLlmNextTurn = false;
+    private static volatile boolean sContinuousChatMode = false;
+
+    // Per-turn arbitration state
+    private static volatile String sLastFinalAsr = "";
+    private static volatile long sLastFinalAsrMs = 0L;
+    private static volatile boolean sStockDomainHandled = false;
+    private static volatile boolean sAiActiveForTurn = false;
+    private static volatile boolean sHoldingVrIdle = false;
+    private static volatile boolean sInternalNluDispatch = false;
+
+    /** Hook 0: called at the end of XKApplication.onCreate(). */
+    public static void init(Context ctx) {
+        if (sInitialized || ctx == null) return;
+        sInitialized = true;
+        StockBridge.init(ctx);
+        AiConfig cfg = AiConfig.reload();
+        registerControlReceiver(ctx.getApplicationContext());
+        if (!TextUtils.isEmpty(cfg.customWakeupWord)) {
+            MAIN.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    StockBridge.applyCustomWakeupWord(AiConfig.get().customWakeupWord);
+                }
+            }, 5000L);
+        }
+        Log.i(TAG, "AiBrainHub initialized (v1.0, zero-extra-process, ready=" + cfg.isLlmReady() + ")");
+    }
+
+    /** Hook 1: relaxed custom wake-up word check for SettingWakeupWordEditPresenter. */
+    public static boolean checkWakeupWord(Context ctx, boolean hasChange, String word) {
+        if (ctx == null) return false;
+        if (!hasChange) {
+            Toast.makeText(ctx, "请先修改唤醒词", Toast.LENGTH_SHORT).show();
+            return false;
+        }
+        String trimmed = word == null ? "" : word.trim();
+        if (trimmed.length() < 2 || trimmed.length() > 8) {
+            Toast.makeText(ctx, "唤醒词长度需在 2~8 个字符之间", Toast.LENGTH_SHORT).show();
+            return false;
+        }
+        Toast.makeText(ctx, "已保存自定义唤醒词：" + trimmed, Toast.LENGTH_SHORT).show();
+        Log.i(TAG, "Custom wakeup word accepted (unlocked): " + trimmed);
+        return true;
+    }
+
+    /** Hook 2: called from XKSystemLogic.handleWuwOut(WuwEventMsg). */
+    public static void onWakeup(String wuwWord, int micPosition) {
+        sLastWuwWord = wuwWord == null ? "" : wuwWord.trim();
+        sLastMicPosition = micPosition;
+        sStockDomainHandled = false;
+        sAiActiveForTurn = false;
+        StreamTtsPlayer.stop();
+
+        AiConfig cfg = AiConfig.get();
+        if (cfg.enabled && cfg.customWakeupDirectLlm
+                && !TextUtils.isEmpty(cfg.customWakeupWord)
+                && sLastWuwWord.contains(cfg.customWakeupWord)) {
+            sForceLlmNextTurn = true;
+            Log.i(TAG, "Wakeup matched custom WUW '" + sLastWuwWord + "' -> direct LLM mode, seat=" + micPosition);
+        } else {
+            sForceLlmNextTurn = false;
+            Log.i(TAG, "Wakeup word='" + sLastWuwWord + "' seat=" + micPosition);
+        }
+    }
+
+    /** Hook 3: called from XKSystemLogic.handleRecogResult(RecordResult). status: 1=mid, 2=final. */
+    public static void onAsrText(String text, int status) {
+        if (status != 2 || TextUtils.isEmpty(text)) {
+            return;
+        }
+        AiConfig cfg = AiConfig.get();
+        if (!cfg.enabled) {
+            return;
+        }
+
+        final String clean = text.trim();
+        sLastFinalAsr = clean;
+        sLastFinalAsrMs = System.currentTimeMillis();
+        sStockDomainHandled = false;
+        sAiActiveForTurn = false;
+
+        boolean forceLlm = sForceLlmNextTurn;
+        sForceLlmNextTurn = false;
+
+        AiIntentArbiter.Decision decision = AiIntentArbiter.evaluate(clean, forceLlm, sContinuousChatMode);
+        Log.i(TAG, "ASR final='" + clean + "' decision=" + decision
+                + " seat=" + sLastMicPosition + " continuous=" + sContinuousChatMode);
+
+        switch (decision) {
+            case ENTER_CONTINUOUS_CHAT:
+                sContinuousChatMode = true;
+                sAiActiveForTurn = true;
+                sHoldingVrIdle = true;
+                LlmClient.clearHistory();
+                speakAndContinue("已进入智能连续对话模式，请说，想结束直接说退下。", true);
+                break;
+
+            case EXIT_CONTINUOUS_CHAT:
+                sContinuousChatMode = false;
+                sAiActiveForTurn = true;
+                sHoldingVrIdle = false;
+                LlmClient.clearHistory();
+                StreamTtsPlayer.stop();
+                StockBridge.showAiBubbleText("好的，有需要随时叫我。");
+                StreamTtsPlayer.speak("好的，有需要随时叫我。", new Runnable() {
+                    @Override
+                    public void run() {
+                        StockBridge.closeFlowWindow();
+                    }
+                });
+                break;
+
+            case LOCAL_SCENE_MACRO:
+                String macro = AiIntentArbiter.findMatchingMacro(clean);
+                if (macro != null) {
+                    sAiActiveForTurn = true;
+                    executeSceneMacro(macro);
+                }
+                break;
+
+            case EAGER_LLM:
+                if (cfg.isLlmReady() && StockBridge.isNetworkAvailable()) {
+                    sAiActiveForTurn = true;
+                    sHoldingVrIdle = true;
+                    launchLlmTurn(clean);
+                } else {
+                    Log.i(TAG, "LLM not ready/offline, allowing stock NLU fallback");
+                }
+                break;
+
+            case ALLOW_STOCK_WITH_FALLBACK:
+            default:
+                // Let stock NLU try first; if it fails to produce a domain, Hook 5 will intercept ReadTTS.
+                break;
+        }
+    }
+
+    /** Hook 4: called at top of XKPresenterManager.getSpeechMsg(Speech$VRmsg). */
+    public static void onVrMsg(Object vrMsg) {
+        if (StockBridge.isActionableStockDomain(vrMsg)) {
+            sStockDomainHandled = true;
+        }
+    }
+
+    /**
+     * Hook 5: called from XKSystemLogic.handleReadTTSMsg(System$ReadTTS).
+     * @param ttsType 0=NONE, 1=WAKEUP ("我在呢"), 2=COMMON
+     * @return true to suppress stock TTS/bubble because AI Brain owns this turn.
+     */
+    public static boolean shouldInterceptStockTts(String display, String read, int ttsType) {
+        if (sInternalNluDispatch) {
+            return false;
+        }
+        // Never intercept wakeup greeting ("我在呢")
+        if (ttsType == 1) {
+            return false;
+        }
+        if (sAiActiveForTurn) {
+            Log.i(TAG, "Suppressing stock ReadTTS (AI already owns turn): " + display);
+            return true;
+        }
+        AiConfig cfg = AiConfig.get();
+        if (!cfg.enabled || !cfg.isLlmReady() || !StockBridge.isNetworkAvailable()) {
+            return false;
+        }
+        long ageMs = System.currentTimeMillis() - sLastFinalAsrMs;
+        boolean recentAsr = !TextUtils.isEmpty(sLastFinalAsr) && ageMs < 6000L;
+        if (!recentAsr) {
+            return false;
+        }
+        boolean refusal = AiIntentArbiter.isStockRefusalPhrase(display)
+                || AiIntentArbiter.isStockRefusalPhrase(read);
+        if (!sStockDomainHandled || refusal) {
+            Log.i(TAG, "Intercepting stock fallback ReadTTS ('" + display
+                    + "') -> escalating ASR '" + sLastFinalAsr + "' to LLM");
+            sAiActiveForTurn = true;
+            sHoldingVrIdle = true;
+            launchLlmTurn(sLastFinalAsr);
+            return true;
+        }
+        return false;
+    }
+
+    /** Hook 6: called from XKSystemLogic.handleVrStateChange(InfoVRstate). state 0 = VR_IDLE. */
+    public static boolean shouldHoldVrIdle(int state) {
+        if (state == 0 && sHoldingVrIdle) {
+            Log.d(TAG, "Holding VR_IDLE while AI Brain is active");
+            return true;
+        }
+        return false;
+    }
+
+    private static void launchLlmTurn(final String userText) {
+        final int turnId = sTurnSeq.incrementAndGet();
+        final int seat = sLastMicPosition;
+        StockBridge.stopStockTts();
+        StockBridge.showAiBubbleText("思考中...");
+
+        LLM_EXEC.execute(new Runnable() {
+            @Override
+            public void run() {
+                if (turnId != sTurnSeq.get()) return;
+                LlmClient.chatStream(userText, seat, new LlmClient.Callback() {
+                    @Override
+                    public void onPartialText(String fullSoFar) {
+                        if (turnId != sTurnSeq.get()) return;
+                        if (!TextUtils.isEmpty(fullSoFar)) {
+                            StockBridge.showAiBubbleText(fullSoFar);
+                        }
+                    }
+
+                    @Override
+                    public void onComplete(String finalReply, List<LlmClient.ToolCall> toolCalls) {
+                        if (turnId != sTurnSeq.get()) return;
+                        String toolSummary = executeToolCalls(toolCalls);
+                        String spoken = !TextUtils.isEmpty(finalReply) ? finalReply : toolSummary;
+                        if (TextUtils.isEmpty(spoken)) {
+                            spoken = "已为您处理完成。";
+                        }
+                        boolean shouldContinue = sContinuousChatMode
+                                || (AiConfig.get().continuousDialogSec > 0 && (toolCalls == null || toolCalls.isEmpty()));
+                        speakAndContinue(spoken, shouldContinue);
+                    }
+
+                    @Override
+                    public void onError(String reason) {
+                        if (turnId != sTurnSeq.get()) return;
+                        Log.w(TAG, "LLM error: " + reason);
+                        sHoldingVrIdle = false;
+                        sAiActiveForTurn = false;
+                        String msg = "网络开小差了，请稍后再试。";
+                        StockBridge.showAiBubbleText(msg);
+                        StreamTtsPlayer.speak(msg, new Runnable() {
+                            @Override
+                            public void run() {
+                                StockBridge.closeFlowWindow();
+                            }
+                        });
+                    }
+                });
+            }
+        });
+    }
+
+    private static String executeToolCalls(List<LlmClient.ToolCall> calls) {
+        if (calls == null || calls.isEmpty()) return "";
+        StringBuilder summary = new StringBuilder();
+        for (LlmClient.ToolCall tc : calls) {
+            if (tc == null || TextUtils.isEmpty(tc.name)) continue;
+            try {
+                JSONObject args = TextUtils.isEmpty(tc.argumentsJson)
+                        ? new JSONObject() : new JSONObject(tc.argumentsJson);
+                if ("exec_car_commands".equals(tc.name)) {
+                    JSONArray arr = args.optJSONArray("commands");
+                    if (arr != null && arr.length() > 0) {
+                        String[] cmds = new String[arr.length()];
+                        for (int i = 0; i < arr.length(); i++) {
+                            cmds[i] = arr.optString(i, "");
+                        }
+                        dispatchSequentialNluCommands(cmds);
+                        summary.append("好的，已为您执行。");
+                    }
+                } else if ("amap_navigate".equals(tc.name)) {
+                    String poi = args.optString("poi", "");
+                    if (!TextUtils.isEmpty(poi)) {
+                        StockBridge.sendAmapNavigate(poi, 0.0, 0.0);
+                        summary.append("正在为您导航到").append(poi).append("。");
+                    }
+                } else if ("run_scene_macro".equals(tc.name)) {
+                    String scene = args.optString("scene_name", "");
+                    String[] cmds = AiConfig.get().sceneMacros.get(scene);
+                    if (cmds != null && cmds.length > 0) {
+                        dispatchSequentialNluCommands(cmds);
+                        summary.append("已为您开启").append(scene).append("。");
+                    }
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "Tool execution failed for " + tc.name + ": " + t.getMessage());
+            }
+        }
+        return summary.toString();
+    }
+
+    private static void executeSceneMacro(String macroName) {
+        String[] cmds = AiConfig.get().sceneMacros.get(macroName);
+        if (cmds == null || cmds.length == 0) return;
+        sHoldingVrIdle = true;
+        dispatchSequentialNluCommands(cmds);
+        speakAndContinue("已为您开启" + macroName + "。", false);
+    }
+
+    private static void dispatchSequentialNluCommands(final String[] cmds) {
+        if (cmds == null || cmds.length == 0) return;
+        sInternalNluDispatch = true;
+        for (int i = 0; i < cmds.length; i++) {
+            final String cmd = cmds[i];
+            if (TextUtils.isEmpty(cmd)) continue;
+            final boolean isLast = (i == cmds.length - 1);
+            MAIN.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    StockBridge.sendTextToNlu(cmd);
+                    if (isLast) {
+                        MAIN.postDelayed(new Runnable() {
+                            @Override
+                            public void run() {
+                                sInternalNluDispatch = false;
+                            }
+                        }, 1200L);
+                    }
+                }
+            }, i * 650L);
+        }
+    }
+
+    private static void speakAndContinue(final String text, final boolean continueListening) {
+        StockBridge.showAiBubbleText(text);
+        StreamTtsPlayer.speak(text, new Runnable() {
+            @Override
+            public void run() {
+                sAiActiveForTurn = false;
+                if (continueListening && AiConfig.get().continuousDialogSec > 0) {
+                    MAIN.postDelayed(new Runnable() {
+                        @Override
+                        public void run() {
+                            sHoldingVrIdle = false;
+                            StockBridge.startListening();
+                        }
+                    }, 300L);
+                } else {
+                    sHoldingVrIdle = false;
+                    MAIN.postDelayed(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (!sAiActiveForTurn && !sHoldingVrIdle) {
+                                StockBridge.closeFlowWindow();
+                            }
+                        }
+                    }, 800L);
+                }
+            }
+        });
+    }
+
+    /**
+     * Broadcast control interface for testing, hot-reloading, and desktop integration:
+     *   adb shell am broadcast -a com.cardesk.xiaoka.AI_CMD --es op reload
+     *   adb shell am broadcast -a com.cardesk.xiaoka.AI_CMD --es op wuw --es word 贾维斯
+     *   adb shell am broadcast -a com.cardesk.xiaoka.AI_CMD --es op ask --es text "有点冷帮我调暖顺便开座椅加热"
+     *   adb shell am broadcast -a com.cardesk.xiaoka.AI_CMD --es op status
+     */
+    private static void registerControlReceiver(Context ctx) {
+        try {
+            IntentFilter filter = new IntentFilter(ACTION_AI_CMD);
+            ctx.registerReceiver(new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent intent) {
+                    String op = intent.getStringExtra("op");
+                    if ("reload".equals(op)) {
+                        AiConfig.reload();
+                    } else if ("wuw".equals(op)) {
+                        String word = intent.getStringExtra("word");
+                        if (!TextUtils.isEmpty(word)) {
+                            StockBridge.applyCustomWakeupWord(word);
+                        }
+                    } else if ("ask".equals(op)) {
+                        String text = intent.getStringExtra("text");
+                        int seat = intent.getIntExtra("seat", 1);
+                        if (!TextUtils.isEmpty(text)) {
+                            sLastMicPosition = seat;
+                            StockBridge.openFlowWindow();
+                            StockBridge.showAsrBubbleText(text);
+                            onAsrText(text, 2);
+                        }
+                    } else if ("status".equals(op)) {
+                        AiConfig c = AiConfig.get();
+                        Log.i(TAG, "STATUS enabled=" + c.enabled
+                                + " llmReady=" + c.isLlmReady()
+                                + " model=" + c.model
+                                + " ttsMode=" + c.ttsMode
+                                + " continuous=" + sContinuousChatMode
+                                + " lastWuw=" + sLastWuwWord
+                                + " lastAsr=" + sLastFinalAsr);
+                    }
+                }
+            }, filter);
+            Log.i(TAG, "Registered control receiver: " + ACTION_AI_CMD);
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to register control receiver: " + t.getMessage());
+        }
+    }
+}

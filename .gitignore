@@ -1,0 +1,10 @@
+.DS_Store
+build/
+dist/
+*.apk
+*.idsig
+*.pk8
+*.pem
+*.jks
+*.p12
+local.properties

@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Build patched AIXiaokaGUI.apk (zero-extra-process AI Brain + unlocked custom wakeup word).
+#
+# Usage:
+#   bash build-patch.sh <base_AIXiaokaGUI.apk> <platform.pk8> <platform.x509.pem> [out.apk]
+#
+# Optional env:
+#   ANDROID_SDK_ROOT  (auto-detects ../toolchain/sdk if unset)
+#   JAVA_HOME         (auto-detects ../toolchain/jdk-17.0.20.1+1/Contents/Home if unset)
+
+if [ $# -lt 3 ]; then
+  echo "Usage: $0 <base_AIXiaokaGUI.apk> <platform.pk8> <platform.x509.pem> [out.apk]" >&2
+  exit 1
+fi
+
+BASE_APK="$1"
+KEY="$2"
+CERT="$3"
+OUT_APK="${4:-dist/AIXiaokaGUI_ai_v1.apk}"
+STRIP_32BIT="0"
+if [ "${5:-}" = "--strip-32bit-for-avd" ]; then
+  STRIP_32BIT="1"
+fi
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+WORKSPACE_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+if [ -z "${ANDROID_SDK_ROOT:-}" ] && [ -d "$WORKSPACE_ROOT/toolchain/sdk" ]; then
+  export ANDROID_SDK_ROOT="$WORKSPACE_ROOT/toolchain/sdk"
+fi
+if [ -z "${JAVA_HOME:-}" ] && [ -d "$WORKSPACE_ROOT/toolchain/jdk-17.0.20.1+1/Contents/Home" ]; then
+  export JAVA_HOME="$WORKSPACE_ROOT/toolchain/jdk-17.0.20.1+1/Contents/Home"
+  export PATH="$JAVA_HOME/bin:$PATH"
+fi
+
+find_build_tool() {
+  local name="$1"
+  if command -v "$name" >/dev/null 2>&1; then
+    command -v "$name"
+    return
+  fi
+  if [ -n "${ANDROID_SDK_ROOT:-}" ]; then
+    local found
+    found="$(ls -d "$ANDROID_SDK_ROOT"/build-tools/*/"$name" 2>/dev/null | sort -V | tail -n 1 || true)"
+    if [ -n "$found" ]; then
+      echo "$found"
+      return
+    fi
+  fi
+  echo "ERROR: $name not found on PATH or ANDROID_SDK_ROOT/build-tools" >&2
+  exit 1
+}
+
+ANDROID_JAR="$(ls -d "${ANDROID_SDK_ROOT:-/nonexistent}"/platforms/android-*/android.jar 2>/dev/null | sort -V | tail -n 1 || true)"
+if [ -z "$ANDROID_JAR" ]; then
+  echo "ERROR: android.jar not found under ANDROID_SDK_ROOT/platforms" >&2
+  exit 1
+fi
+
+APKTOOL="$(command -v apktool)"
+JAVAC="$(command -v javac)"
+D8="$(find_build_tool d8)"
+ZIPALIGN="$(find_build_tool zipalign)"
+APKSIGNER="$(find_build_tool apksigner)"
+
+mkdir -p "$(dirname "$OUT_APK")"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+echo "==> [1/6] Compiling pure-Java AI addon to classes5.dex..."
+mkdir -p "$WORK/classes" "$WORK/dex"
+"$JAVAC" --release 8 -encoding UTF-8 -cp "$ANDROID_JAR" \
+  -d "$WORK/classes" \
+  "$SCRIPT_DIR"/addon/src/com/cardesk/xiaoka/ai/*.java
+
+"$D8" --min-api 22 --lib "$ANDROID_JAR" --output "$WORK/dex" \
+  $(find "$WORK/classes" -name "*.class")
+ls -lh "$WORK/dex/classes.dex"
+
+echo "==> [2/6] Decoding base AIXiaokaGUI.apk (keep raw resources intact)..."
+"$APKTOOL" d -f -r "$BASE_APK" -o "$WORK/dec" >/dev/null
+
+echo "==> [3/6] Applying minimal smali hooks..."
+if [ "$STRIP_32BIT" = "1" ]; then
+  echo "    (AVD arm64-only mode: stripping lib/armeabi-v7a + VrService no-native guard)"
+  python3 "$SCRIPT_DIR/patches/apply_hooks.py" "$WORK/dec" --avd-no-native
+  rm -rf "$WORK/dec/lib/armeabi-v7a"
+else
+  python3 "$SCRIPT_DIR/patches/apply_hooks.py" "$WORK/dec"
+fi
+
+echo "==> [4/6] Rebuilding APK with apktool..."
+"$APKTOOL" b "$WORK/dec" -o "$WORK/rebuilt.apk" >/dev/null
+
+echo "==> [5/6] Injecting classes5.dex..."
+python3 - "$WORK/rebuilt.apk" "$WORK/dex/classes.dex" <<'PY'
+import sys, zipfile
+apk_path, dex_path = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(apk_path, "a", compression=zipfile.ZIP_DEFLATED) as zf:
+    zf.write(dex_path, "classes5.dex")
+PY
+
+echo "==> [6/6] Zipaligning & signing with platform key..."
+"$ZIPALIGN" -f 4 "$WORK/rebuilt.apk" "$WORK/aligned.apk"
+"$APKSIGNER" sign --key "$KEY" --cert "$CERT" --out "$OUT_APK" "$WORK/aligned.apk"
+"$APKSIGNER" verify "$OUT_APK"
+
+echo "DONE: $OUT_APK ($(du -h "$OUT_APK" | awk '{print $1}'))"

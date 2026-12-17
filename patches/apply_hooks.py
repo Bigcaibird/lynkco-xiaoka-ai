@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""
+Apply minimal, exact smali hooks to decoded AIXiaokaGUI.apk:
+  1. XKApplication.onCreate -> AiBrainHub.init(this)
+  2. SettingWakeupWordEditPresenter.checkSaveCondition -> AiBrainHub.checkWakeupWord(...)
+  3. XKSystemLogic.handleWuwOut -> AiBrainHub.onWakeup(wuwWord, micPosition)
+  4. XKSystemLogic.handleRecogResult -> AiBrainHub.onAsrText(text, status)
+  5. XKPresenterManager.getSpeechMsg -> AiBrainHub.onVrMsg(vrMsg)
+  6. XKSystemLogic.handleReadTTSMsg -> AiBrainHub.shouldInterceptStockTts(display, read, ttsType)
+  7. XKSystemLogic.handleVrStateChange -> AiBrainHub.shouldHoldVrIdle(state)
+"""
+import os
+import sys
+
+
+def patch_once(path: str, old: str, new: str, label: str) -> None:
+    with open(path, "r", encoding="utf-8") as f:
+        src = f.read()
+    count = src.count(old)
+    if count != 1:
+        raise RuntimeError(f"[{label}] Expected exactly 1 match in {path}, found {count}")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(src.replace(old, new, 1))
+    print(f"  [OK] {label}")
+
+
+def main() -> None:
+    if len(sys.argv) < 2:
+        print(f"Usage: {sys.argv[0]} <apktool_decoded_dir> [--avd-no-native]", file=sys.stderr)
+        sys.exit(1)
+    dec = sys.argv[1]
+    avd_no_native = "--avd-no-native" in sys.argv[2:]
+
+    # 1. XKApplication.onCreate -> AiBrainHub.init(this)
+    app_smali = os.path.join(dec, "smali/com/ecarx/xiaoka/XKApplication.smali")
+    patch_once(
+        app_smali,
+        "    invoke-direct {p0}, Lcom/ecarx/xiaoka/XKApplication;->avoidCrash()V\n\n    return-void",
+        "    invoke-direct {p0}, Lcom/ecarx/xiaoka/XKApplication;->avoidCrash()V\n\n"
+        "    invoke-static {p0}, Lcom/cardesk/xiaoka/ai/AiBrainHub;->init(Landroid/content/Context;)V\n\n"
+        "    return-void",
+        "Hook 0: XKApplication.onCreate",
+    )
+
+    # 2. SettingWakeupWordEditPresenter.checkSaveCondition -> relaxed custom WUW validation
+    wuw_smali = os.path.join(
+        dec, "smali/com/ecarx/magicbook/presenter/SettingWakeupWordEditPresenter.smali"
+    )
+    patch_once(
+        wuw_smali,
+        ".method public checkSaveCondition(Landroid/content/Context;ZLjava/lang/String;)Z\n"
+        "    .locals 2\n\n"
+        "    const/4 v0, 0x0",
+        ".method public checkSaveCondition(Landroid/content/Context;ZLjava/lang/String;)Z\n"
+        "    .locals 2\n\n"
+        "    invoke-static {p1, p2, p3}, Lcom/cardesk/xiaoka/ai/AiBrainHub;->checkWakeupWord(Landroid/content/Context;ZLjava/lang/String;)Z\n\n"
+        "    move-result v0\n\n"
+        "    return v0\n\n"
+        "    const/4 v0, 0x0",
+        "Hook 1: SettingWakeupWordEditPresenter.checkSaveCondition",
+    )
+
+    sys_smali = os.path.join(dec, "smali/com/ecarx/xiaoka/base/logic/XKSystemLogic.smali")
+
+    # 3. XKSystemLogic.handleWuwOut -> AiBrainHub.onWakeup(wuwWord, micPosition)
+    patch_once(
+        sys_smali,
+        "    invoke-virtual {v0, v1, v2, p1}, Lcom/ecarx/xiaoka/service/voice/ServiceProcessor;->notifyVoiceInfoOnWakeUpMsg(ILjava/lang/String;I)V",
+        "    invoke-virtual {v0, v1, v2, p1}, Lcom/ecarx/xiaoka/service/voice/ServiceProcessor;->notifyVoiceInfoOnWakeUpMsg(ILjava/lang/String;I)V\n\n"
+        "    invoke-static {v2, p1}, Lcom/cardesk/xiaoka/ai/AiBrainHub;->onWakeup(Ljava/lang/String;I)V",
+        "Hook 2: XKSystemLogic.handleWuwOut",
+    )
+
+    # 4. XKSystemLogic.handleRecogResult -> AiBrainHub.onAsrText(text, status)
+    patch_once(
+        sys_smali,
+        "    invoke-virtual {v1, p1}, Lcom/ecarx/xiaoka/domain/system/event/XKAsrEvent;->setAsrStatus(I)V\n\n"
+        "    .line 996",
+        "    invoke-virtual {v1, p1}, Lcom/ecarx/xiaoka/domain/system/event/XKAsrEvent;->setAsrStatus(I)V\n\n"
+        "    invoke-static {v0, p1}, Lcom/cardesk/xiaoka/ai/AiBrainHub;->onAsrText(Ljava/lang/String;I)V\n\n"
+        "    .line 996",
+        "Hook 3: XKSystemLogic.handleRecogResult",
+    )
+
+    # 5. XKPresenterManager.getSpeechMsg -> AiBrainHub.onVrMsg(vrMsg)
+    pres_smali = os.path.join(
+        dec, "smali_classes2/com/ecarx/xiaoka/base/presenter/XKPresenterManager.smali"
+    )
+    patch_once(
+        pres_smali,
+        ".method public getSpeechMsg(Lcom/ecarx/xiaoka/base/protobuf/Speech$VRmsg;)V\n"
+        "    .locals 2\n\n"
+        "    .line 87",
+        ".method public getSpeechMsg(Lcom/ecarx/xiaoka/base/protobuf/Speech$VRmsg;)V\n"
+        "    .locals 2\n\n"
+        "    invoke-static {p1}, Lcom/cardesk/xiaoka/ai/AiBrainHub;->onVrMsg(Ljava/lang/Object;)V\n\n"
+        "    .line 87",
+        "Hook 4: XKPresenterManager.getSpeechMsg",
+    )
+
+    # 6. XKSystemLogic.handleReadTTSMsg -> AiBrainHub.shouldInterceptStockTts(display, read, ttsType)
+    patch_once(
+        sys_smali,
+        "    invoke-virtual {p1}, Lcom/ecarx/xiaoka/base/protobuf/System$ReadTTS;->getRead()Ljava/lang/String;\n\n"
+        "    move-result-object v1\n\n"
+        "    .line 601",
+        "    invoke-virtual {p1}, Lcom/ecarx/xiaoka/base/protobuf/System$ReadTTS;->getRead()Ljava/lang/String;\n\n"
+        "    move-result-object v1\n\n"
+        "    invoke-virtual {p1}, Lcom/ecarx/xiaoka/base/protobuf/System$ReadTTS;->getTtstype()Lcom/ecarx/xiaoka/base/protobuf/System$eTTSType;\n\n"
+        "    move-result-object v2\n\n"
+        "    invoke-virtual {v2}, Lcom/ecarx/xiaoka/base/protobuf/System$eTTSType;->getNumber()I\n\n"
+        "    move-result v2\n\n"
+        "    invoke-static {v0, v1, v2}, Lcom/cardesk/xiaoka/ai/AiBrainHub;->shouldInterceptStockTts(Ljava/lang/String;Ljava/lang/String;I)Z\n\n"
+        "    move-result v2\n\n"
+        "    if-eqz v2, :cond_ai_tts_pass\n\n"
+        "    return-void\n\n"
+        "    :cond_ai_tts_pass\n\n"
+        "    .line 601",
+        "Hook 5: XKSystemLogic.handleReadTTSMsg",
+    )
+
+    # 7. XKSystemLogic.handleVrStateChange -> AiBrainHub.shouldHoldVrIdle(state)
+    patch_once(
+        sys_smali,
+        "    invoke-virtual {p1}, Lcom/ecarx/xiaoka/base/protobuf/System$VRState;->getNumber()I\n\n"
+        "    move-result p1\n\n"
+        "    const/4 v1, 0x1\n\n"
+        "    packed-switch p1, :pswitch_data_0",
+        "    invoke-virtual {p1}, Lcom/ecarx/xiaoka/base/protobuf/System$VRState;->getNumber()I\n\n"
+        "    move-result p1\n\n"
+        "    invoke-static {p1}, Lcom/cardesk/xiaoka/ai/AiBrainHub;->shouldHoldVrIdle(I)Z\n\n"
+        "    move-result v1\n\n"
+        "    if-eqz v1, :cond_ai_idle_pass\n\n"
+        "    return-void\n\n"
+        "    :cond_ai_idle_pass\n\n"
+        "    const/4 v1, 0x1\n\n"
+        "    packed-switch p1, :pswitch_data_0",
+        "Hook 6: XKSystemLogic.handleVrStateChange",
+    )
+
+    if avd_no_native:
+        vr_smali = os.path.join(dec, "smali_classes2/com/ecarx/xiaoka/service/voice/VrService.smali")
+        patch_once(
+            vr_smali,
+            ".method public start(Ljava/lang/String;)Z\n"
+            "    .locals 2",
+            ".method public start(Ljava/lang/String;)Z\n"
+            "    .locals 2\n\n"
+            "    const/4 v0, 0x1\n\n"
+            "    return v0",
+            "AVD64-only: VrService.start no-native guard",
+        )
+        patch_once(
+            vr_smali,
+            ".method public sendMessageToNative([B)Z\n"
+            "    .locals 1",
+            ".method public sendMessageToNative([B)Z\n"
+            "    .locals 1\n\n"
+            "    const/4 v0, 0x1\n\n"
+            "    return v0",
+            "AVD64-only: VrService.sendMessageToNative no-native guard",
+        )
+
+
+if __name__ == "__main__":
+    main()
