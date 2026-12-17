@@ -121,6 +121,13 @@ public final class AiBrainHub {
                 + " seat=" + sLastMicPosition + " continuous=" + sContinuousChatMode);
 
         switch (decision) {
+            case OPEN_AI_CONFIG:
+                sAiActiveForTurn = true;
+                sHoldingVrIdle = false;
+                AiConfigPanel.show(StockBridge.getAppContext());
+                speakAndContinue("已为您打开小咔AI配置页，可以用手机扫码配置模型和唤醒词。", false);
+                break;
+
             case ENTER_CONTINUOUS_CHAT:
                 sContinuousChatMode = true;
                 sAiActiveForTurn = true;
@@ -392,6 +399,10 @@ public final class AiBrainHub {
                     String op = intent.getStringExtra("op");
                     if ("reload".equals(op)) {
                         AiConfig.reload();
+                    } else if ("ui".equals(op)) {
+                        AiConfigPanel.show(StockBridge.getAppContext());
+                    } else if ("ui_close".equals(op)) {
+                        AiConfigPanel.dismiss();
                     } else if ("wuw".equals(op)) {
                         String word = intent.getStringExtra("word");
                         if (!TextUtils.isEmpty(word)) {

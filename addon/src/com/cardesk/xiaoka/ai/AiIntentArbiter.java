@@ -13,12 +13,16 @@ import java.util.regex.Pattern;
 public final class AiIntentArbiter {
 
     public enum Decision {
+        OPEN_AI_CONFIG,
         ENTER_CONTINUOUS_CHAT,
         EXIT_CONTINUOUS_CHAT,
         LOCAL_SCENE_MACRO,
         EAGER_LLM,
         ALLOW_STOCK_WITH_FALLBACK
     }
+
+    private static final Pattern OPEN_CONFIG_PATTERN = Pattern.compile(
+            ".*(打开AI设置|打开ai设置|打开智能设置|配置大模型|大模型设置|小咔AI设置|小咔ai设置|语音AI设置).*");
 
     private static final Pattern ENTER_CHAT_PATTERN = Pattern.compile(
             ".*(进入智能模式|开启智能模式|进入聊天模式|我们来聊会儿天|陪我聊聊天|陪我聊聊|打开大模型|切换大模型).*");
@@ -44,6 +48,9 @@ public final class AiIntentArbiter {
         }
         String t = text.trim();
 
+        if (OPEN_CONFIG_PATTERN.matcher(t).matches()) {
+            return Decision.OPEN_AI_CONFIG;
+        }
         if (EXIT_CHAT_PATTERN.matcher(t).matches()) {
             return Decision.EXIT_CONTINUOUS_CHAT;
         }

@@ -41,15 +41,20 @@ bash build-patch.sh /path/to/AIXiaokaGUI.apk /path/to/platform.pk8 /path/to/plat
 # 1. 安装补丁版小咔（versionCode 已升至 20990101，直接 -r 覆盖升级，无需 -d，不动 /system）
 adb install -r dist/AIXiaokaGUI_ai_v1.apk
 
-# 2. 推送热配置文件（填入你的 api_key / model / custom_wuw）
-adb shell mkdir -p /sdcard/xiaoka_ai
-adb push config.example.json /sdcard/xiaoka_ai/config.json
-
-# 3. 重启小咔生效
+# 2. 重启小咔生效
 adb shell am force-stop com.ecarx.xiaoka
-adb shell am broadcast -a ecarx.intent.action.start.xk
+```
 
-# 4. 调试/热加载控制广播
+### 车机可视化配置 + 手机扫码配 Key（推荐，免电脑/免车机打字）
+- 直接对小咔说 **“打开AI设置” / “配置大模型”**（或发广播 `adb shell am broadcast -a com.cardesk.xiaoka.AI_CMD --es op ui`）即可弹出车机深色配置面板；
+- 左侧可直接一键选择 **DeepSeek / 豆包 / 通义千问 / 智谱GLM / Gemini** 预设、修改唤醒词并点击「测试连接」「保存并热生效」；
+- 右侧自动生成**局域网配置二维码**（如 `http://192.168.x.x:18920`），手机连接同一 Wi-Fi/热点扫码即可在手机浏览器粘贴 API Key、改唤醒词并一键保存热生效；
+- **零待机开销**：关闭配置面板立即停止局域网 HTTP 服务并释放所有视图与线程。
+
+### ADB 调试/热加载控制广播
+```bash
+adb shell am broadcast -a com.cardesk.xiaoka.AI_CMD --es op ui
+adb shell am broadcast -a com.cardesk.xiaoka.AI_CMD --es op ui_close
 adb shell am broadcast -a com.cardesk.xiaoka.AI_CMD --es op status
 adb shell am broadcast -a com.cardesk.xiaoka.AI_CMD --es op reload
 adb shell am broadcast -a com.cardesk.xiaoka.AI_CMD --es op wuw --es word 贾维斯

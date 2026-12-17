@@ -128,6 +128,70 @@ public final class AiConfig {
         return "cloud_stream".equalsIgnoreCase(ttsMode) && !TextUtils.isEmpty(ttsUrl);
     }
 
+    public JSONObject toJson() {
+        JSONObject obj = new JSONObject();
+        try {
+            obj.put("enabled", enabled);
+            obj.put("api_base_url", apiBaseUrl != null ? apiBaseUrl : "");
+            obj.put("api_key", apiKey != null ? apiKey : "");
+            obj.put("model", model != null ? model : "");
+            obj.put("system_prompt", systemPrompt != null ? systemPrompt : "");
+            obj.put("custom_wuw", customWakeupWord != null ? customWakeupWord : "");
+            obj.put("custom_wuw_direct_llm", customWakeupDirectLlm);
+            obj.put("eager_smart_path", eagerSmartPath);
+            obj.put("continuous_dialog_sec", continuousDialogSec);
+            obj.put("driving_brief_speed_kmh", drivingBriefSpeedKmh);
+            obj.put("tts_mode", ttsMode != null ? ttsMode : "stock");
+            obj.put("tts_url", ttsUrl != null ? ttsUrl : "");
+            obj.put("tts_api_key", ttsApiKey != null ? ttsApiKey : "");
+            obj.put("tts_model", ttsModel != null ? ttsModel : "tts-1");
+            obj.put("tts_voice", ttsVoice != null ? ttsVoice : "alloy");
+            JSONObject macros = new JSONObject();
+            for (Map.Entry<String, String[]> e : sceneMacros.entrySet()) {
+                JSONArray arr = new JSONArray();
+                for (String c : e.getValue()) {
+                    arr.put(c);
+                }
+                macros.put(e.getKey(), arr);
+            }
+            obj.put("scene_macros", macros);
+        } catch (Throwable ignored) {
+        }
+        return obj;
+    }
+
+    public static synchronized boolean saveFromJson(JSONObject obj) {
+        if (obj == null) return false;
+        try {
+            AiConfig cur = get();
+            String oldWuw = cur.customWakeupWord == null ? "" : cur.customWakeupWord;
+            JSONObject merged = cur.toJson();
+            Iterator<String> keys = obj.keys();
+            while (keys.hasNext()) {
+                String k = keys.next();
+                merged.put(k, obj.get(k));
+            }
+            File file = new File(CONFIG_PATH);
+            File dir = file.getParentFile();
+            if (dir != null && !dir.exists()) {
+                dir.mkdirs();
+            }
+            try (FileOutputStream fos = new FileOutputStream(file)) {
+                fos.write(merged.toString(2).getBytes(StandardCharsets.UTF_8));
+            }
+            AiConfig updated = reload();
+            if (!TextUtils.isEmpty(updated.customWakeupWord)
+                    && !updated.customWakeupWord.equals(oldWuw)) {
+                StockBridge.applyCustomWakeupWord(updated.customWakeupWord);
+            }
+            Log.i(TAG, "Saved config to " + CONFIG_PATH);
+            return true;
+        } catch (Throwable t) {
+            Log.e(TAG, "Failed to save config", t);
+            return false;
+        }
+    }
+
     private void initDefaultMacros() {
         sceneMacros.put("午休模式", new String[]{"关闭所有车窗", "关闭遮阳帘", "空调调到24度", "暂停播放"});
         sceneMacros.put("透气模式", new String[]{"打开主驾车窗", "打开天窗", "切换外循环"});
