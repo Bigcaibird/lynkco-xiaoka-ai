@@ -82,6 +82,11 @@ public final class AiBrainHub {
         return true;
     }
 
+    /** Hook 11: called at top of XKSystemLogic.handleVRwakeupMsg(VRwakeup). */
+    public static void onVrWakeupStarted() {
+        CloudAsrClient.startCaptureIfEnabled();
+    }
+
     /** Hook 2: called from XKSystemLogic.handleWuwOut(WuwEventMsg). */
     public static void onWakeup(String wuwWord, int micPosition) {
         sLastWuwWord = wuwWord == null ? "" : wuwWord.trim();
@@ -89,6 +94,7 @@ public final class AiBrainHub {
         sStockDomainHandled = false;
         sAiActiveForTurn = false;
         StreamTtsPlayer.stop();
+        CloudAsrClient.startCaptureIfEnabled();
 
         AiConfig cfg = AiConfig.get();
         if (cfg.enabled && cfg.customWakeupDirectLlm
@@ -118,11 +124,43 @@ public final class AiBrainHub {
         sStockDomainHandled = false;
         sAiActiveForTurn = false;
 
+        // If Cloud ASR takeover is enabled, transcribe captured 16kHz PCM first and override stock ASR.
+        if (cfg.isCloudAsrReady() && StockBridge.isNetworkAvailable()) {
+            sAiActiveForTurn = true;
+            sHoldingVrIdle = true;
+            CloudAsrClient.stopAndTranscribe(clean, new CloudAsrClient.Callback() {
+                @Override
+                public void onResult(final String transcript, final boolean fromCloud) {
+                    MAIN.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            String resolved = TextUtils.isEmpty(transcript) ? clean : transcript.trim();
+                            if (fromCloud) {
+                                StockBridge.showAsrBubbleText(resolved);
+                            }
+                            sAiActiveForTurn = false;
+                            sHoldingVrIdle = false;
+                            handleResolvedAsr(resolved, fromCloud);
+                        }
+                    });
+                }
+            });
+            return;
+        }
+
+        handleResolvedAsr(clean, false);
+    }
+
+    private static void handleResolvedAsr(final String clean, final boolean fromCloudAsr) {
+        AiConfig cfg = AiConfig.get();
+        sLastFinalAsr = clean;
+        sLastFinalAsrMs = System.currentTimeMillis();
+
         boolean forceLlm = sForceLlmNextTurn;
         sForceLlmNextTurn = false;
 
         AiIntentArbiter.Decision decision = AiIntentArbiter.evaluate(clean, forceLlm, sContinuousChatMode);
-        Log.i(TAG, "ASR final='" + clean + "' decision=" + decision
+        Log.i(TAG, "ASR final='" + clean + "' fromCloud=" + fromCloudAsr + " decision=" + decision
                 + " seat=" + sLastMicPosition + " continuous=" + sContinuousChatMode);
 
         switch (decision) {
@@ -169,6 +207,8 @@ public final class AiBrainHub {
                     sAiActiveForTurn = true;
                     sHoldingVrIdle = true;
                     launchLlmTurn(clean);
+                } else if (fromCloudAsr) {
+                    dispatchSequentialNluCommands(new String[]{clean});
                 } else {
                     Log.i(TAG, "LLM not ready/offline, allowing stock NLU fallback");
                 }
@@ -176,7 +216,10 @@ public final class AiBrainHub {
 
             case ALLOW_STOCK_WITH_FALLBACK:
             default:
-                // Let stock NLU try first; if it fails to produce a domain, Hook 5 will intercept ReadTTS.
+                if (fromCloudAsr) {
+                    // Stock turn was held while Cloud ASR ran; now inject the corrected text into stock NLU!
+                    dispatchSequentialNluCommands(new String[]{clean});
+                }
                 break;
         }
     }
@@ -422,11 +465,35 @@ public final class AiBrainHub {
                             StockBridge.showAsrBubbleText(text);
                             onAsrText(text, 2);
                         }
+                    } else if ("asr_test".equals(op)) {
+                        // Synthetic 0.5s 16kHz PCM upload test for Cloud ASR end-to-end verification
+                        byte[] pcm = new byte[16000];
+                        for (int i = 0; i < pcm.length; i += 2) {
+                            short sample = (short) (Math.sin(i * 0.05) * 4000);
+                            pcm[i] = (byte) (sample & 0xFF);
+                            pcm[i + 1] = (byte) ((sample >>> 8) & 0xFF);
+                        }
+                        CloudAsrClient.transcribePcmAsync(pcm, "原厂兜底文本", new CloudAsrClient.Callback() {
+                            @Override
+                            public void onResult(final String transcript, final boolean fromCloud) {
+                                MAIN.post(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        Log.i(TAG, "ASR_TEST result='" + transcript + "' fromCloud=" + fromCloud);
+                                        if (!TextUtils.isEmpty(transcript)) {
+                                            handleResolvedAsr(transcript, fromCloud);
+                                        }
+                                    }
+                                });
+                            }
+                        });
                     } else if ("status".equals(op)) {
                         AiConfig c = AiConfig.get();
                         Log.i(TAG, "STATUS enabled=" + c.enabled
                                 + " llmReady=" + c.isLlmReady()
+                                + " asrReady=" + c.isCloudAsrReady()
                                 + " model=" + c.model
+                                + " asrMode=" + c.asrMode
                                 + " ttsMode=" + c.ttsMode
                                 + " continuous=" + sContinuousChatMode
                                 + " lastWuw=" + sLastWuwWord

@@ -168,6 +168,54 @@ def main() -> None:
         "Hook 8: SettingManager$3 null CarAudioManager guard",
     )
 
+    # 10. PcmPlugin.regDataCallback & singleDataCallback -> CloudAsrClient hardware-AEC PCM tap
+    pcm_smali = os.path.join(dec, "smali_classes2/com/ecarx/xiaoka/plugin/PcmPlugin.smali")
+    patch_once(
+        pcm_smali,
+        ".method static regDataCallback([B)V\n"
+        "    .locals 4\n\n"
+        "    .line 105\n"
+        "    invoke-virtual {p0}, [B->clone()Ljava/lang/Object;\n\n"
+        "    move-result-object p0\n\n"
+        "    check-cast p0, [B",
+        ".method static regDataCallback([B)V\n"
+        "    .locals 4\n\n"
+        "    .line 105\n"
+        "    invoke-virtual {p0}, [B->clone()Ljava/lang/Object;\n\n"
+        "    move-result-object p0\n\n"
+        "    check-cast p0, [B\n\n"
+        "    invoke-static {p0}, Lcom/cardesk/xiaoka/ai/CloudAsrClient;->onRegPcm([B)V",
+        "Hook 9: PcmPlugin.regDataCallback (Cloud ASR PCM tap)",
+    )
+    patch_once(
+        pcm_smali,
+        ".method static singleDataCallback([B)V\n"
+        "    .locals 4\n\n"
+        "    .line 128\n"
+        "    invoke-virtual {p0}, [B->clone()Ljava/lang/Object;\n\n"
+        "    move-result-object p0\n\n"
+        "    check-cast p0, [B",
+        ".method static singleDataCallback([B)V\n"
+        "    .locals 4\n\n"
+        "    .line 128\n"
+        "    invoke-virtual {p0}, [B->clone()Ljava/lang/Object;\n\n"
+        "    move-result-object p0\n\n"
+        "    check-cast p0, [B\n\n"
+        "    invoke-static {p0}, Lcom/cardesk/xiaoka/ai/CloudAsrClient;->onSinglePcm([B)V",
+        "Hook 10: PcmPlugin.singleDataCallback (Cloud ASR PCM tap)",
+    )
+
+    # 11. XKSystemLogic.handleVRwakeupMsg -> CloudAsrClient.startCaptureIfEnabled()
+    patch_once(
+        sys_smali,
+        ".method public handleVRwakeupMsg(Lcom/ecarx/xiaoka/base/protobuf/System$VRwakeup;)V\n"
+        "    .locals 1",
+        ".method public handleVRwakeupMsg(Lcom/ecarx/xiaoka/base/protobuf/System$VRwakeup;)V\n"
+        "    .locals 1\n\n"
+        "    invoke-static {}, Lcom/cardesk/xiaoka/ai/AiBrainHub;->onVrWakeupStarted()V",
+        "Hook 11: XKSystemLogic.handleVRwakeupMsg (Cloud ASR start)",
+    )
+
     if avd_no_native:
         vr_smali = os.path.join(dec, "smali_classes2/com/ecarx/xiaoka/service/voice/VrService.smali")
         patch_once(

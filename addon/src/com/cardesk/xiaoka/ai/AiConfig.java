@@ -27,12 +27,19 @@ public final class AiConfig {
     public String apiBaseUrl = "https://api.deepseek.com/v1/chat/completions";
     public String apiKey = "";
     public String model = "deepseek-chat";
-    public String systemPrompt = "你是领克820A车载智能语音助手。回答必须口语化、自然、简洁，不输出Markdown符号。涉及车控/音乐/导航时优先调用工具；行驶中每次回复尽量控制在40字以内。";
+    public String systemPrompt = "你是领克820A车载智能语音助手。用户输入来自车载语音识别，可能含同音错别字或断句误差，请结合车机场景自动纠错理解。回答必须口语化、自然、简洁，不输出Markdown符号。涉及车控/音乐/导航时优先调用工具；行驶中每次回复尽量控制在40字以内。";
 
     // Wakeup & routing
     public String customWakeupWord = "";
     public boolean customWakeupDirectLlm = true;
     public boolean eagerSmartPath = true;
+
+    // Cloud ASR takeover: "stock" (Nuance/OneCloud default) or "cloud" (OpenAI-compatible /v1/audio/transcriptions)
+    public String asrMode = "stock";
+    public String asrUrl = "";
+    public String asrApiKey = "";
+    public String asrModel = "FunAudioLLM/SenseVoiceSmall";
+    public String asrLanguage = "zh";
 
     // Continuous dialogue & safety
     public int continuousDialogSec = 8;
@@ -83,6 +90,11 @@ public final class AiConfig {
             cfg.customWakeupWord = obj.optString("custom_wuw", "");
             cfg.customWakeupDirectLlm = obj.optBoolean("custom_wuw_direct_llm", true);
             cfg.eagerSmartPath = obj.optBoolean("eager_smart_path", true);
+            cfg.asrMode = obj.optString("asr_mode", "stock");
+            cfg.asrUrl = obj.optString("asr_url", "");
+            cfg.asrApiKey = obj.optString("asr_api_key", "");
+            cfg.asrModel = obj.optString("asr_model", cfg.asrModel);
+            cfg.asrLanguage = obj.optString("asr_language", "zh");
             cfg.continuousDialogSec = obj.optInt("continuous_dialog_sec", 8);
             cfg.drivingBriefSpeedKmh = obj.optInt("driving_brief_speed_kmh", 5);
             cfg.connectTimeoutMs = obj.optInt("connect_timeout_ms", 3000);
@@ -128,6 +140,10 @@ public final class AiConfig {
         return "cloud_stream".equalsIgnoreCase(ttsMode) && !TextUtils.isEmpty(ttsUrl);
     }
 
+    public boolean isCloudAsrReady() {
+        return enabled && "cloud".equalsIgnoreCase(asrMode) && !TextUtils.isEmpty(asrUrl);
+    }
+
     public JSONObject toJson() {
         JSONObject obj = new JSONObject();
         try {
@@ -139,6 +155,11 @@ public final class AiConfig {
             obj.put("custom_wuw", customWakeupWord != null ? customWakeupWord : "");
             obj.put("custom_wuw_direct_llm", customWakeupDirectLlm);
             obj.put("eager_smart_path", eagerSmartPath);
+            obj.put("asr_mode", asrMode != null ? asrMode : "stock");
+            obj.put("asr_url", asrUrl != null ? asrUrl : "");
+            obj.put("asr_api_key", asrApiKey != null ? asrApiKey : "");
+            obj.put("asr_model", asrModel != null ? asrModel : "");
+            obj.put("asr_language", asrLanguage != null ? asrLanguage : "zh");
             obj.put("continuous_dialog_sec", continuousDialogSec);
             obj.put("driving_brief_speed_kmh", drivingBriefSpeedKmh);
             obj.put("tts_mode", ttsMode != null ? ttsMode : "stock");

@@ -36,7 +36,7 @@ public final class AiConfigPanel {
 
     private static View sRootView;
     private static WindowManager sWm;
-    private static EditText sUrlEt, sKeyEt, sModelEt, sWuwEt, sTtsModeEt;
+    private static EditText sUrlEt, sKeyEt, sModelEt, sWuwEt, sAsrModeEt, sAsrUrlEt, sTtsModeEt;
     private static TextView sStatusTv;
 
     private static final class Palette {
@@ -174,6 +174,8 @@ public final class AiConfigPanel {
         sKeyEt = null;
         sModelEt = null;
         sWuwEt = null;
+        sAsrModeEt = null;
+        sAsrUrlEt = null;
         sTtsModeEt = null;
         sStatusTv = null;
         Log.i(TAG, "AiConfigPanel dismissed & LAN server stopped");
@@ -260,6 +262,8 @@ public final class AiConfigPanel {
         if (sKeyEt != null) sKeyEt.setText(c.apiKey);
         if (sModelEt != null) sModelEt.setText(c.model);
         if (sWuwEt != null) sWuwEt.setText(c.customWakeupWord);
+        if (sAsrModeEt != null) sAsrModeEt.setText(c.asrMode);
+        if (sAsrUrlEt != null) sAsrUrlEt.setText(c.asrUrl);
         if (sTtsModeEt != null) sTtsModeEt.setText(c.ttsMode);
     }
 
@@ -315,6 +319,8 @@ public final class AiConfigPanel {
         sKeyEt = addField(ctx, left, pal, "API Key (推荐右侧手机扫码粘贴)", true);
         sModelEt = addField(ctx, left, pal, "模型名称 (Model)", false);
         sWuwEt = addField(ctx, left, pal, "自定义唤醒词 (2~8字，如：贾维斯)", false);
+        sAsrModeEt = addField(ctx, left, pal, "ASR 识别模式 (stock=原厂 / cloud=云端高精度接管)", false);
+        sAsrUrlEt = addField(ctx, left, pal, "云端 ASR 地址 (如硅基流动 SenseVoice / Groq Whisper)", false);
         sTtsModeEt = addField(ctx, left, pal, "TTS 模式 (stock=原厂离线 / cloud_stream=云端流式)", false);
 
         sStatusTv = new TextView(ctx);
@@ -369,6 +375,8 @@ public final class AiConfigPanel {
                     obj.put("api_key", sKeyEt.getText().toString().trim());
                     obj.put("model", sModelEt.getText().toString().trim());
                     obj.put("custom_wuw", sWuwEt.getText().toString().trim());
+                    obj.put("asr_mode", sAsrModeEt.getText().toString().trim());
+                    obj.put("asr_url", sAsrUrlEt.getText().toString().trim());
                     obj.put("tts_mode", sTtsModeEt.getText().toString().trim());
                     boolean ok = AiConfig.saveFromJson(obj);
                     sStatusTv.setText(ok ? "保存成功并已热生效 ✓" : "保存失败，请检查存储权限");
