@@ -225,9 +225,10 @@ public final class LanConfigServer {
     }
 
     private static String buildHtmlPage() {
+        String plat = StockBridge.isE03() ? "E03" : "820A";
         return "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
             + "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-            + "<title>领克820A 小咔AI配置</title><style>"
+            + "<title>领克" + plat + " 小咔AI配置</title><style>"
             + "body{font-family:-apple-system,sans-serif;background:#0f1419;color:#e7edf3;margin:0;padding:16px}"
             + ".card{max-width:520px;margin:0 auto;background:#1a222c;border-radius:14px;padding:18px;box-shadow:0 6px 24px rgba(0,0,0,.35)}"
             + "h2{margin:0 0 12px;font-size:19px}label{display:block;font-size:13px;color:#9fb0c3;margin:10px 0 4px}"
@@ -238,8 +239,9 @@ public final class LanConfigServer {
             + ".btn{flex:1;padding:12px;border:none;border-radius:10px;font-size:15px;font-weight:600}"
             + ".primary{background:#10b981;color:#052e1f}.secondary{background:#2d3b4e;color:#e7edf3}"
             + "#msg{margin-top:12px;font-size:13px;color:#34d399;min-height:20px}"
-            + "</style></head><body><div class='card'><h2>小咔 AI 车机配置（820A）</h2>"
+            + "</style></head><body><div class='card'><h2>小咔 AI 车机配置（" + plat + "）</h2>"
             + "<div class='presets'>"
+            + "<button style='background:#1e3a5f;border-color:#38bdf8;color:#e0f2fe;font-weight:600' onclick=\"sf()\">硅基流动(文本+ASR一键)</button>"
             + "<button onclick=\"p('https://api.deepseek.com/v1/chat/completions','deepseek-chat')\">DeepSeek</button>"
             + "<button onclick=\"p('https://ark.cn-beijing.volces.com/api/v3/chat/completions','ep-你的接入点')\">豆包(火山)</button>"
             + "<button onclick=\"p('https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions','qwen-plus')\">通义千问</button>"
@@ -266,6 +268,10 @@ public final class LanConfigServer {
             + "<button class='btn primary' onclick='save()'>保存并热生效</button></div>"
             + "<div id='msg'></div></div><script>"
             + "const $=id=>document.getElementById(id);"
+            + "function sf(){$('url').value='https://api.siliconflow.cn/v1/chat/completions';$('model').value='Qwen/Qwen2.5-7B-Instruct';"
+            + "$('asr_mode').value='cloud';$('asr_url').value='https://api.siliconflow.cn/v1/audio/transcriptions';"
+            + "$('asr_model').value='FunAudioLLM/SenseVoiceSmall';$('asr_key').value='';"
+            + "$('msg').innerText='已套用硅基流动模板（Qwen2.5 + SenseVoiceSmall），只需填入 API Key 点保存即可';}"
             + "function p(u,m){$('url').value=u;$('model').value=m;}"
             + "function ap(u,m){$('asr_mode').value='cloud';$('asr_url').value=u;$('asr_model').value=m;}"
             + "fetch('/api/config').then(r=>r.json()).then(c=>{"

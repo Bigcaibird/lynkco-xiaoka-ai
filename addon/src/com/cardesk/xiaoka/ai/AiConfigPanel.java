@@ -310,11 +310,11 @@ public final class AiConfigPanel {
 
         LinearLayout presets = new LinearLayout(ctx);
         presets.setOrientation(LinearLayout.HORIZONTAL);
+        addSiliconFlowPresetBtn(ctx, presets, pal);
         addPresetBtn(ctx, presets, pal, "DeepSeek", "https://api.deepseek.com/v1/chat/completions", "deepseek-chat");
         addPresetBtn(ctx, presets, pal, "豆包", "https://ark.cn-beijing.volces.com/api/v3/chat/completions", "ep-你的接入点");
         addPresetBtn(ctx, presets, pal, "通义千问", "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions", "qwen-plus");
         addPresetBtn(ctx, presets, pal, "智谱GLM", "https://open.bigmodel.cn/api/paas/v4/chat/completions", "glm-4-flash");
-        addPresetBtn(ctx, presets, pal, "Gemini", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "gemini-2.5-flash");
         left.addView(presets);
 
         sUrlEt = addField(ctx, left, pal, "API 地址 (OpenAI 兼容)", false);
@@ -441,6 +441,29 @@ public final class AiConfigPanel {
 
         refreshFieldsFromConfig();
         return root;
+    }
+
+    private static void addSiliconFlowPresetBtn(Context ctx, LinearLayout row, final Palette pal) {
+        Button b = makeBtn(ctx, "硅基流动(含ASR)", pal.testBg, pal.testText);
+        b.setTextSize(13);
+        b.setPadding(16, 8, 16, 8);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.rightMargin = 10;
+        b.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (sUrlEt != null) sUrlEt.setText("https://api.siliconflow.cn/v1/chat/completions");
+                if (sModelEt != null) sModelEt.setText("Qwen/Qwen2.5-7B-Instruct");
+                if (sAsrModeEt != null) sAsrModeEt.setText("cloud");
+                if (sAsrUrlEt != null) sAsrUrlEt.setText("https://api.siliconflow.cn/v1/audio/transcriptions");
+                if (sStatusTv != null) {
+                    sStatusTv.setText("已套用硅基流动模板（Qwen2.5 + SenseVoiceSmall 语音识别），只需填 API Key 保存即可");
+                    sStatusTv.setTextColor(Color.parseColor(pal.okText));
+                }
+            }
+        });
+        row.addView(b, lp);
     }
 
     private static void addPresetBtn(Context ctx, LinearLayout row, Palette pal, String label, final String url, final String model) {
