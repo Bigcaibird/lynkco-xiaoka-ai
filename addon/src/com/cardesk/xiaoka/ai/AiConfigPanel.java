@@ -101,6 +101,7 @@ public final class AiConfigPanel {
                 if (sRootView != null) {
                     dismissSync();
                 }
+                StockBridge.closeFlowWindow();
                 try {
                     Context appCtx = ctx.getApplicationContext();
                     WindowManager wm = (WindowManager) appCtx.getSystemService(Context.WINDOW_SERVICE);
@@ -278,7 +279,8 @@ public final class AiConfigPanel {
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
         TextView title = new TextView(ctx);
-        title.setText("领克 820A · 小咔 AI 模型与唤醒词配置" + (pal.night ? "（夜间）" : "（日间）"));
+        String plat = StockBridge.isE03() ? "领克 E03" : "领克 820A";
+        title.setText(plat + " · 小咔 AI 模型与唤醒词配置" + (pal.night ? "（夜间）" : "（日间）"));
         title.setTextColor(Color.parseColor(pal.titleText));
         title.setTextSize(22);
         header.addView(title, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));

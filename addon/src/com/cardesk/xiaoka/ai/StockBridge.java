@@ -8,26 +8,35 @@ import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
 import android.util.Log;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
 
 /**
- * Zero-dependency reflection bridge into stock AIXiaokaGUI internals and car broadcasts.
- * Running inside com.ecarx.xiaoka means zero extra process overhead.
+ * Zero-dependency reflection bridge into stock XiaoKa internals (both 820A AIXiaokaGUI
+ * and E03 GKAIServiceUI) and car broadcasts. Zero extra process overhead.
  */
 public final class StockBridge {
     private static final String TAG = "XiaokaAI.Bridge";
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static volatile Context sAppContext;
+    private static volatile boolean sIsE03 = false;
 
     public static void init(Context ctx) {
         if (ctx != null) {
             sAppContext = ctx.getApplicationContext();
+            sIsE03 = "com.ecarx.xiaokagui".equals(sAppContext.getPackageName());
         }
+    }
+
+    public static boolean isE03() {
+        return sIsE03;
     }
 
     public static Context getAppContext() {
@@ -54,6 +63,18 @@ public final class StockBridge {
             @Override
             public void run() {
                 try {
+                    if (sIsE03) {
+                        Context ctx = sAppContext;
+                        if (ctx == null) return;
+                        Class<?> evtCls = Class.forName("com.ecarx.xiaoka.eas.event.SystemEvent$BaseEvent");
+                        Object evt = evtCls.newInstance();
+                        evtCls.getMethod("setTtsText", String.class).invoke(evt, text);
+                        evtCls.getMethod("setTtsType", int.class).invoke(evt, 0);
+                        Class<?> mgrCls = Class.forName("com.ecarx.xiaoka.domain.flow.XKFlowWindowManager");
+                        Object mgr = mgrCls.getMethod("getInstance", Context.class).invoke(null, ctx);
+                        mgrCls.getMethod("onEvent", evtCls, boolean.class).invoke(mgr, evt, true);
+                        return;
+                    }
                     Class<?> evtCls = Class.forName("com.ecarx.xiaoka.domain.system.event.XKSystemEvent");
                     Object evt = evtCls.newInstance();
                     evtCls.getMethod("setTtsText", String.class).invoke(evt, text);
@@ -73,6 +94,18 @@ public final class StockBridge {
             @Override
             public void run() {
                 try {
+                    if (sIsE03) {
+                        Context ctx = sAppContext;
+                        if (ctx == null) return;
+                        Class<?> evtCls = Class.forName("com.ecarx.xiaoka.eas.event.SystemEvent$AsrEvent");
+                        Object evt = evtCls.newInstance();
+                        evtCls.getMethod("setAsr", String.class).invoke(evt, text);
+                        evtCls.getMethod("setAsrStatus", int.class).invoke(evt, 2);
+                        Class<?> mgrCls = Class.forName("com.ecarx.xiaoka.domain.flow.XKFlowWindowManager");
+                        Object mgr = mgrCls.getMethod("getInstance", Context.class).invoke(null, ctx);
+                        mgrCls.getMethod("onEvent", evtCls).invoke(mgr, evt);
+                        return;
+                    }
                     Class<?> evtCls = Class.forName("com.ecarx.xiaoka.domain.system.event.XKAsrEvent");
                     Object evt = evtCls.newInstance();
                     evtCls.getMethod("setAsr", String.class).invoke(evt, text);
@@ -94,7 +127,7 @@ public final class StockBridge {
                     if (ctx == null) return;
                     Class<?> cls = Class.forName("com.ecarx.xiaoka.domain.flow.XKFlowWindowManager");
                     Object mgr = cls.getMethod("getInstance", Context.class).invoke(null, ctx);
-                    cls.getMethod("startVr").invoke(mgr);
+                    cls.getMethod(sIsE03 ? "startVrView" : "startVr").invoke(mgr);
                 } catch (Throwable t) {
                     Log.w(TAG, "openFlowWindow failed: " + t.getMessage());
                 }
@@ -107,6 +140,14 @@ public final class StockBridge {
             @Override
             public void run() {
                 try {
+                    if (sIsE03) {
+                        Context ctx = sAppContext;
+                        if (ctx == null) return;
+                        Class<?> cls = Class.forName("com.ecarx.xiaoka.domain.flow.XKFlowWindowManager");
+                        Object mgr = cls.getMethod("getInstance", Context.class).invoke(null, ctx);
+                        cls.getMethod("removeVrView", boolean.class, int.class).invoke(mgr, true, 2);
+                        return;
+                    }
                     Class<?> cls = Class.forName("com.ecarx.xiaoka.base.logic.XKSystemLogic");
                     Object logic = cls.getMethod("getInstance").invoke(null);
                     cls.getMethod("handleIdelMsg").invoke(logic);
@@ -120,6 +161,13 @@ public final class StockBridge {
     /** Start another VR listening round (for continuous dialogue without re-waking). */
     public static void startListening() {
         try {
+            if (sIsE03) {
+                Class<?> cls = Class.forName("com.ecarx.xiaoka.EasServiceManager");
+                Object mgr = cls.getMethod("getInstance").invoke(null);
+                cls.getMethod("startVrEngine").invoke(mgr);
+                Log.i(TAG, "E03 startListening triggered via EasServiceManager");
+                return;
+            }
             Class<?> cls = Class.forName("com.ecarx.xiaoka.base.logic.XKSystemLogic");
             Object logic = cls.getMethod("getInstance").invoke(null);
             cls.getMethod("sendStartVRMsg", int.class).invoke(logic, 1);
@@ -133,6 +181,13 @@ public final class StockBridge {
     public static void sendTextToNlu(String text) {
         if (TextUtils.isEmpty(text)) return;
         try {
+            if (sIsE03) {
+                Class<?> cls = Class.forName("com.ecarx.xiaoka.EasServiceManager");
+                Object mgr = cls.getMethod("getInstance").invoke(null);
+                cls.getMethod("sendAppControlMsg", String.class).invoke(mgr, text);
+                Log.i(TAG, "E03 sendTextToNlu (EasServiceManager): " + text);
+                return;
+            }
             Class<?> cls = Class.forName("com.ecarx.xiaoka.base.logic.XKSystemLogic");
             Object logic = cls.getMethod("getInstance").invoke(null);
             cls.getMethod("sendTextToNlu", String.class).invoke(logic, text);
@@ -145,11 +200,23 @@ public final class StockBridge {
     /** Apply a custom wake-up word into /sdcard/vr/wuw.cop and notify Nuance 19B. */
     public static void applyCustomWakeupWord(String word) {
         if (TextUtils.isEmpty(word)) return;
+        String clean = word.trim();
         try {
+            if (sIsE03) {
+                File dir = new File("/sdcard/vr");
+                if (!dir.exists()) dir.mkdirs();
+                File out = new File(dir, "wuw.cop");
+                try (FileOutputStream fos = new FileOutputStream(out)) {
+                    fos.write(clean.getBytes(StandardCharsets.UTF_8));
+                    fos.flush();
+                }
+                Log.i(TAG, "E03 applyCustomWakeupWord wrote /sdcard/vr/wuw.cop: " + clean);
+                return;
+            }
             Class<?> cls = Class.forName("com.ecarx.xiaoka.base.logic.XKSystemLogic");
             Object logic = cls.getMethod("getInstance").invoke(null);
-            cls.getMethod("handleAddWUWMsg", String.class).invoke(logic, word.trim());
-            Log.i(TAG, "applyCustomWakeupWord: " + word.trim());
+            cls.getMethod("handleAddWUWMsg", String.class).invoke(logic, clean);
+            Log.i(TAG, "applyCustomWakeupWord: " + clean);
         } catch (Throwable t) {
             Log.w(TAG, "applyCustomWakeupWord failed: " + t.getMessage());
         }
@@ -164,6 +231,33 @@ public final class StockBridge {
         try {
             Context ctx = sAppContext;
             if (ctx == null) return;
+            if (sIsE03) {
+                Class<?> playCls = Class.forName("com.ecarx.xiaoka.action.XKTtsPlay");
+                Object playMgr = playCls.getMethod("getInstance", Context.class).invoke(null, ctx);
+                if (onEnd != null) {
+                    Class<?> listenerCls = Class.forName("com.ecarx.xiaoka.action.XKTtsPlay$TtsEndListener");
+                    Object proxy = Proxy.newProxyInstance(
+                            listenerCls.getClassLoader(),
+                            new Class<?>[]{listenerCls},
+                            new InvocationHandler() {
+                                @Override
+                                public Object invoke(Object proxyObj, Method method, Object[] args) {
+                                    if ("playEnd".equals(method.getName())) {
+                                        MAIN.post(onEnd);
+                                    }
+                                    return null;
+                                }
+                            });
+                    playCls.getMethod("setListener", listenerCls, int.class).invoke(playMgr, proxy, 0);
+                }
+                Object ok = playCls.getMethod("play", String.class, int.class, String.class)
+                        .invoke(playMgr, text, -1, "");
+                Log.i(TAG, "E03 playStockTts invoked ok=" + ok + " text=" + text);
+                if (!Boolean.TRUE.equals(ok) && onEnd != null) {
+                    MAIN.post(onEnd);
+                }
+                return;
+            }
             Class<?> ttsCls = Class.forName("com.ecarx.xiaoka.manager.XKTTSManager");
             Object ttsMgr = ttsCls.getMethod("getInstance", Context.class).invoke(null, ctx);
             Class<?> audioCls = Class.forName("com.ecarx.xiaoka.manager.XKAudioManager");
@@ -200,6 +294,12 @@ public final class StockBridge {
         try {
             Context ctx = sAppContext;
             if (ctx == null) return;
+            if (sIsE03) {
+                Class<?> hCls = Class.forName("com.ecarx.xiaoka.action.XKTtsHandler");
+                Object h = hCls.getMethod("getInstance").invoke(null);
+                hCls.getMethod("stopTTS").invoke(h);
+                return;
+            }
             Class<?> ttsCls = Class.forName("com.ecarx.xiaoka.manager.XKTTSManager");
             Object ttsMgr = ttsCls.getMethod("getInstance", Context.class).invoke(null, ctx);
             ttsCls.getMethod("stopTTS").invoke(ttsMgr);

@@ -57,7 +57,8 @@ public final class AiBrainHub {
                 }
             }, 5000L);
         }
-        Log.i(TAG, "AiBrainHub initialized (v1.0, zero-extra-process, ready=" + cfg.isLlmReady() + ")");
+        Log.i(TAG, "AiBrainHub initialized (v1.1, target=" + (StockBridge.isE03() ? "e03" : "820a")
+                + ", zero-extra-process, ready=" + cfg.isLlmReady() + ")");
     }
 
     /** Hook 7: inject native AI config entry into SettingHomeFragment. */
@@ -85,6 +86,60 @@ public final class AiBrainHub {
     /** Hook 11: called at top of XKSystemLogic.handleVRwakeupMsg(VRwakeup). */
     public static void onVrWakeupStarted() {
         CloudAsrClient.startCaptureIfEnabled();
+    }
+
+    /** E03 Hook 1: called from EasServiceManager$3.startVrView(). */
+    public static void onE03Wakeup() {
+        onWakeup("", 1);
+    }
+
+    /**
+     * E03 Hook 4: called at top of EasViewHandler.distributeEvent(EventParcelable, boolean).
+     * @return true to suppress stock UI handling for this event.
+     */
+    public static boolean onE03EasEvent(Object eventParcelable) {
+        if (eventParcelable == null) return false;
+        try {
+            Object value = eventParcelable.getClass().getMethod("getValue").invoke(eventParcelable);
+            if (value == null) return false;
+            String clsName = value.getClass().getName();
+            if ("com.ecarx.xiaoka.eas.event.SystemEvent$AsrEvent".equals(clsName)) {
+                String asr = (String) value.getClass().getMethod("getAsr").invoke(value);
+                int status = (Integer) value.getClass().getMethod("getAsrStatus").invoke(value);
+                onAsrText(asr, status);
+                return false;
+            }
+            if ("com.ecarx.xiaoka.eas.event.SystemEvent$BaseEvent".equals(clsName)) {
+                boolean cancelView = Boolean.TRUE.equals(
+                        value.getClass().getMethod("isCancelView").invoke(value));
+                if (cancelView && shouldHoldVrIdle(0)) {
+                    return true;
+                }
+                String ttsText = (String) value.getClass().getMethod("getTtsText").invoke(value);
+                int ttsType = (Integer) value.getClass().getMethod("getTtsType").invoke(value);
+                if (!TextUtils.isEmpty(ttsText) && shouldInterceptStockTts(ttsText, ttsText, ttsType)) {
+                    return true;
+                }
+                return false;
+            }
+            if (clsName.endsWith("NaviEvent") || clsName.endsWith("SettingEvent")
+                    || clsName.endsWith("PhoneListEvent") || clsName.endsWith("WeatherEvent")
+                    || clsName.endsWith("SmartHomeEvent") || clsName.endsWith("StockEvent")
+                    || clsName.endsWith("AgendaEvent") || clsName.endsWith("FlightEvent")
+                    || clsName.endsWith("HotelEvent") || clsName.endsWith("RestaurantEvent")
+                    || clsName.endsWith("TrainEvent") || clsName.endsWith("GamesEvent")
+                    || clsName.endsWith("SystemEvent$MagicEvent")) {
+                sStockDomainHandled = true;
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "onE03EasEvent failed: " + t.getMessage());
+        }
+        return false;
+    }
+
+    /** E03 Hook 3: called from EasServiceManager$3.playTts(read, isPlayBeep, ...). */
+    public static boolean shouldInterceptE03Tts(String read, boolean isPlayBeep) {
+        return shouldInterceptStockTts(read, read, isPlayBeep ? 1 : 2);
     }
 
     /** Hook 2: called from XKSystemLogic.handleWuwOut(WuwEventMsg). */
@@ -293,7 +348,9 @@ public final class AiBrainHub {
                     @Override
                     public void onPartialText(String fullSoFar) {
                         if (turnId != sTurnSeq.get()) return;
-                        if (!TextUtils.isEmpty(fullSoFar)) {
+                        // E03 XKFlowWindowManager appends a new RecyclerView item per BaseEvent;
+                        // avoid duplicate streaming bubbles by rendering the complete reply once in onComplete.
+                        if (!StockBridge.isE03() && !TextUtils.isEmpty(fullSoFar)) {
                             StockBridge.showAiBubbleText(fullSoFar);
                         }
                     }
