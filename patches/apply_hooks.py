@@ -138,6 +138,36 @@ def main() -> None:
         "Hook 6: XKSystemLogic.handleVrStateChange",
     )
 
+    # 8. SettingHomeFragment.onViewCreated -> inject native AI config entry
+    setting_smali = os.path.join(
+        dec, "smali/com/ecarx/magicbook/ui/SettingHomeFragment.smali"
+    )
+    patch_once(
+        setting_smali,
+        "    invoke-super {p0, p1, p2}, Lcom/ecarx/magicbook/ui/MKBaseFragment;->onViewCreated(Landroid/view/View;Landroid/os/Bundle;)V\n\n"
+        "    const-string p1, \"com.ecarx.magicbook\"",
+        "    invoke-super {p0, p1, p2}, Lcom/ecarx/magicbook/ui/MKBaseFragment;->onViewCreated(Landroid/view/View;Landroid/os/Bundle;)V\n\n"
+        "    invoke-static {p1}, Lcom/cardesk/xiaoka/ai/AiBrainHub;->injectSettingsEntry(Landroid/view/View;)V\n\n"
+        "    const-string p1, \"com.ecarx.magicbook\"",
+        "Hook 7: SettingHomeFragment.onViewCreated (AI settings entry)",
+    )
+
+    # 9. Guard null CarAudioManager in SettingManager$3.onServiceConnected (prevents NPE on AVD/variants)
+    sm3_smali = os.path.join(
+        dec, "smali_classes2/com/ecarx/xiaoka/manager/SettingManager$3.smali"
+    )
+    patch_once(
+        sm3_smali,
+        "    invoke-static {p1}, Lcom/ecarx/xiaoka/manager/SettingManager;->access$100(Lcom/ecarx/xiaoka/manager/SettingManager;)Landroid/car/media/CarAudioManager;\n\n"
+        "    move-result-object p1",
+        "    invoke-static {p1}, Lcom/ecarx/xiaoka/manager/SettingManager;->access$100(Lcom/ecarx/xiaoka/manager/SettingManager;)Landroid/car/media/CarAudioManager;\n\n"
+        "    move-result-object p1\n\n"
+        "    if-nez p1, :cond_ai_audio_ok\n\n"
+        "    return-void\n\n"
+        "    :cond_ai_audio_ok",
+        "Hook 8: SettingManager$3 null CarAudioManager guard",
+    )
+
     if avd_no_native:
         vr_smali = os.path.join(dec, "smali_classes2/com/ecarx/xiaoka/service/voice/VrService.smali")
         patch_once(

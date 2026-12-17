@@ -60,6 +60,11 @@ public final class AiBrainHub {
         Log.i(TAG, "AiBrainHub initialized (v1.0, zero-extra-process, ready=" + cfg.isLlmReady() + ")");
     }
 
+    /** Hook 7: inject native AI config entry into SettingHomeFragment. */
+    public static void injectSettingsEntry(android.view.View root) {
+        AiConfigPanel.injectSettingsEntry(root);
+    }
+
     /** Hook 1: relaxed custom wake-up word check for SettingWakeupWordEditPresenter. */
     public static boolean checkWakeupWord(Context ctx, boolean hasChange, String word) {
         if (ctx == null) return false;
@@ -400,7 +405,7 @@ public final class AiBrainHub {
                     if ("reload".equals(op)) {
                         AiConfig.reload();
                     } else if ("ui".equals(op)) {
-                        AiConfigPanel.show(StockBridge.getAppContext());
+                        AiConfigPanel.show(StockBridge.getAppContext(), intent.getStringExtra("theme"));
                     } else if ("ui_close".equals(op)) {
                         AiConfigPanel.dismiss();
                     } else if ("wuw".equals(op)) {
