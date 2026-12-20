@@ -82,7 +82,7 @@ def main() -> None:
         "Hook 3: XKSystemLogic.handleRecogResult",
     )
 
-    # 5. XKPresenterManager.getSpeechMsg -> AiBrainHub.onVrMsg(vrMsg)
+    # 5. XKPresenterManager.getSpeechMsg -> AiBrainHub.shouldSuppressStockSpeechMsg(vrMsg)
     pres_smali = os.path.join(
         dec, "smali_classes2/com/ecarx/xiaoka/base/presenter/XKPresenterManager.smali"
     )
@@ -93,7 +93,11 @@ def main() -> None:
         "    .line 87",
         ".method public getSpeechMsg(Lcom/ecarx/xiaoka/base/protobuf/Speech$VRmsg;)V\n"
         "    .locals 2\n\n"
-        "    invoke-static {p1}, Lcom/cardesk/xiaoka/ai/AiBrainHub;->onVrMsg(Ljava/lang/Object;)V\n\n"
+        "    invoke-static {p1}, Lcom/cardesk/xiaoka/ai/AiBrainHub;->shouldSuppressStockSpeechMsg(Ljava/lang/Object;)Z\n\n"
+        "    move-result v0\n\n"
+        "    if-eqz v0, :cond_ai_speech_pass\n\n"
+        "    return-void\n\n"
+        "    :cond_ai_speech_pass\n\n"
         "    .line 87",
         "Hook 4: XKPresenterManager.getSpeechMsg",
     )

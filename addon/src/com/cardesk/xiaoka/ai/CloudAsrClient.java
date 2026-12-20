@@ -74,29 +74,36 @@ public final class CloudAsrClient {
         if (!cfg.isCloudAsrReady() || !StockBridge.isNetworkAvailable()) {
             return;
         }
+        // CRITICAL 820A HARDWARE CONSTRAINT:
+        // On real 820A hardware, Nuance captures 7-channel raw audio directly from ALSA via
+        // libnuanceAudio.so (XKVrEngine.mIsSupportPcmPlugin == false, StarRec_PAL_AudioStreamOpen).
+        // Opening any competing AudioRecord starves Nuance's hardware DMA thread (RED ALERT timeout),
+        // breaking onboard WUW / PTT / ASR entirely. AudioRecord fallback is STRICTLY allowed only on
+        // E03 or when PcmPlugin pushed frames.
         synchronized (LOCK) {
             sPcmBuf = new ByteArrayOutputStream(32768);
             sGotPluginPcm = false;
             sCapturing = true;
         }
-        Log.i(TAG, "Cloud ASR capture started (waiting for PcmPlugin or AudioRecord fallback)");
+        Log.i(TAG, "Cloud ASR capture started (waiting for PcmPlugin frames)");
 
-        // If PcmPlugin doesn't push frames within 180ms (e.g. direct ALSA firmware or AVD),
-        // open a short-lived AudioRecord strictly for this utterance.
-        Thread t = new Thread(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    Thread.sleep(180L);
-                } catch (InterruptedException ignored) {
-                    return;
+        // Only on non-820A platforms (e.g. E03) where AudioRecord does not conflict with ALSA:
+        if (StockBridge.isE03()) {
+            Thread t = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        Thread.sleep(180L);
+                    } catch (InterruptedException ignored) {
+                        return;
+                    }
+                    if (!sCapturing || sGotPluginPcm) return;
+                    runFallbackAudioRecord();
                 }
-                if (!sCapturing || sGotPluginPcm) return;
-                runFallbackAudioRecord();
-            }
-        }, "XiaokaAiAsrRec");
-        t.setDaemon(true);
-        t.start();
+            }, "XiaokaAiAsrRec");
+            t.setDaemon(true);
+            t.start();
+        }
     }
 
     private static void runFallbackAudioRecord() {

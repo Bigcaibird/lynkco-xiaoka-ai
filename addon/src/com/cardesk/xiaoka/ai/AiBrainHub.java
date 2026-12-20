@@ -85,6 +85,11 @@ public final class AiBrainHub {
 
     /** Hook 11: called at top of XKSystemLogic.handleVRwakeupMsg(VRwakeup). */
     public static void onVrWakeupStarted() {
+        sHoldingVrIdle = false;
+        sAiActiveForTurn = false;
+        sStockDomainHandled = false;
+        sLastFinalAsr = "";
+        sLastFinalAsrMs = 0L;
         CloudAsrClient.startCaptureIfEnabled();
     }
 
@@ -144,19 +149,42 @@ public final class AiBrainHub {
 
     /** Hook 2: called from XKSystemLogic.handleWuwOut(WuwEventMsg). */
     public static void onWakeup(String wuwWord, int micPosition) {
+        onWakeup(wuwWord, micPosition, 0);
+    }
+
+    /** Overloaded Hook 2: receives wuwType from WuwEventMsg.getWuwType().getNumber(). */
+    public static void onWakeup(String wuwWord, int micPosition, int wuwType) {
         sLastWuwWord = wuwWord == null ? "" : wuwWord.trim();
         sLastMicPosition = micPosition;
         sStockDomainHandled = false;
         sAiActiveForTurn = false;
+        sHoldingVrIdle = false;
+        sLastFinalAsr = "";
+        sLastFinalAsrMs = 0L;
         StreamTtsPlayer.stop();
         CloudAsrClient.startCaptureIfEnabled();
 
         AiConfig cfg = AiConfig.get();
-        if (cfg.enabled && cfg.customWakeupDirectLlm
-                && !TextUtils.isEmpty(cfg.customWakeupWord)
-                && sLastWuwWord.contains(cfg.customWakeupWord)) {
-            sForceLlmNextTurn = true;
-            Log.i(TAG, "Wakeup matched custom WUW '" + sLastWuwWord + "' -> direct LLM mode, seat=" + micPosition);
+        // In Nuance 19B, stock wakeup words are "你好领克" / "嗨领克".
+        // When custom WUW is trained, custom wakeup events have wuwWord matching customWakeupWord
+        // or an empty/custom string (or wuwType == 2).
+        boolean isStockWuw = sLastWuwWord.contains("领克") || sLastWuwWord.contains("lynkco");
+        boolean isCustomWuw = (wuwType == 2)
+                || (!TextUtils.isEmpty(cfg.customWakeupWord)
+                    && (!isStockWuw || sLastWuwWord.contains(cfg.customWakeupWord)));
+
+        if (cfg.enabled && isCustomWuw) {
+            if (cfg.customWakeupDirectLlm) {
+                sForceLlmNextTurn = true;
+                Log.i(TAG, "Wakeup matched custom WUW (word='" + sLastWuwWord + "') -> direct LLM mode, seat=" + micPosition);
+            }
+            MAIN.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    StockBridge.showAiBubbleText("我在呢");
+                    StreamTtsPlayer.speak("我在呢", null);
+                }
+            }, 100L);
         } else {
             sForceLlmNextTurn = false;
             Log.i(TAG, "Wakeup word='" + sLastWuwWord + "' seat=" + micPosition);
@@ -295,8 +323,9 @@ public final class AiBrainHub {
         if (sInternalNluDispatch) {
             return false;
         }
-        // Never intercept wakeup greeting ("我在呢")
-        if (ttsType == 1) {
+        // Never intercept wakeup greeting ("我在", "我在呢", "请说", etc.)
+        if (isWakeupGreeting(display, read, ttsType)) {
+            Log.i(TAG, "Allowing wakeup greeting ReadTTS: display='" + display + "', read='" + read + "', type=" + ttsType);
             return false;
         }
         if (sAiActiveForTurn) {
@@ -322,6 +351,38 @@ public final class AiBrainHub {
             launchLlmTurn(sLastFinalAsr);
             return true;
         }
+        return false;
+    }
+
+    public static boolean isWakeupGreeting(String display, String read, int ttsType) {
+        if (ttsType == 1) return true;
+        if (!TextUtils.isEmpty(display)) {
+            String d = display.trim();
+            if (d.equals("我在") || d.equals("我在呢") || d.equals("在呢") || d.equals("请说")
+                    || d.equals("您好") || d.equals("你好") || d.equals("请吩咐") || d.equals("您请说")
+                    || d.startsWith("我在") || d.startsWith("在呢") || d.contains("我在，请说")) {
+                return true;
+            }
+        }
+        if (!TextUtils.isEmpty(read)) {
+            String r = read.trim();
+            if (r.equals("我在") || r.equals("我在呢") || r.equals("在呢") || r.equals("请说")
+                    || r.equals("您好") || r.equals("你好") || r.equals("请吩咐") || r.equals("您请说")
+                    || r.startsWith("我在") || r.startsWith("在呢") || r.contains("我在，请说")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Hook 4 helper: check if stock PresenterManager should suppress speech dispatch during AI turns. */
+    public static boolean shouldSuppressStockSpeechMsg(Object vrMsg) {
+        if (sAiActiveForTurn && !sInternalNluDispatch) {
+            Log.i(TAG, "Suppressing stock XKPresenterManager.getSpeechMsg dispatch during active AI turn");
+            return true;
+        }
+        // AI turn is not active -> this is a stock domain turn, record domain handled!
+        onVrMsg(vrMsg);
         return false;
     }
 
@@ -361,8 +422,7 @@ public final class AiBrainHub {
                         if (TextUtils.isEmpty(spoken)) {
                             spoken = "已为您处理完成。";
                         }
-                        boolean shouldContinue = sContinuousChatMode
-                                || (AiConfig.get().continuousDialogSec > 0 && (toolCalls == null || toolCalls.isEmpty()));
+                        boolean shouldContinue = sContinuousChatMode;
                         speakAndContinue(spoken, shouldContinue);
                     }
 
@@ -536,6 +596,16 @@ public final class AiBrainHub {
                         if (!TextUtils.isEmpty(word)) {
                             StockBridge.applyCustomWakeupWord(word);
                         }
+                    } else if ("wakeup".equals(op)) {
+                        String word = intent.getStringExtra("word");
+                        int seat = intent.getIntExtra("seat", 1);
+                        if (TextUtils.isEmpty(word)) word = "你好领克";
+                        sLastMicPosition = seat;
+                        onVrWakeupStarted();
+                        onWakeup(word, seat);
+                        StockBridge.openFlowWindow();
+                        StockBridge.showAiBubbleText("我在呢");
+                        StreamTtsPlayer.speak("我在呢", null);
                     } else if ("ask".equals(op)) {
                         final String text = intent.getStringExtra("text");
                         int seat = intent.getIntExtra("seat", 1);
@@ -547,7 +617,7 @@ public final class AiBrainHub {
                                 MAIN.postDelayed(new Runnable() {
                                     @Override
                                     public void run() {
-                                        StockBridge.showAiBubbleText("小咔 AI 已就绪");
+                                        StockBridge.showAiBubbleText("我在呢");
                                     }
                                 }, 120L);
                                 MAIN.postDelayed(new Runnable() {

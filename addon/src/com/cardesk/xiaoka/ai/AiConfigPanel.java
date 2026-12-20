@@ -36,8 +36,167 @@ public final class AiConfigPanel {
 
     private static View sRootView;
     private static WindowManager sWm;
-    private static EditText sUrlEt, sKeyEt, sModelEt, sWuwEt, sAsrModeEt, sAsrUrlEt, sTtsModeEt;
+    private static EditText sUrlEt, sKeyEt, sModelEt, sWuwEt;
+    private static DropdownField sAsrModeDd, sTtsModeDd;
+    private static LinearLayout sCloudAsrGroup, sCloudTtsGroup;
+    private static EditText sAsrUrlEt, sAsrModelEt;
+    private static EditText sTtsUrlEt, sTtsModelEt, sTtsVoiceEt;
     private static TextView sStatusTv;
+
+    private static final String[] ASR_VALUES = new String[]{"stock", "cloud"};
+    private static final String[] ASR_LABELS = new String[]{
+            "本地原厂识别 (Nuance/OneCloud，零流量)",
+            "云端高精度 ASR 接管 (断网自动回落)"
+    };
+    private static final String[] TTS_VALUES = new String[]{"stock", "cloud_stream"};
+    private static final String[] TTS_LABELS = new String[]{
+            "本地原厂离线语音 (XCTtsService)",
+            "云端流式自然人声 (断网自动回落)"
+    };
+
+    private interface OnSelectionChanged {
+        void onChanged(String value);
+    }
+
+    /**
+     * Lightweight inline dropdown selector safe for TYPE_APPLICATION_OVERLAY without WindowToken/Theme issues.
+     */
+    private static final class DropdownField {
+        final String[] values;
+        final String[] labels;
+        final TextView valueTv;
+        final TextView arrowTv;
+        final LinearLayout listBox;
+        final TextView[] optionTvs;
+        final Palette pal;
+        final OnSelectionChanged listener;
+        int selectedIndex = 0;
+        boolean expanded = false;
+
+        DropdownField(Context ctx, LinearLayout parent, Palette pal, String title,
+                      String[] values, String[] labels, OnSelectionChanged listener) {
+            this.values = values;
+            this.labels = labels;
+            this.pal = pal;
+            this.listener = listener;
+
+            TextView tv = new TextView(ctx);
+            tv.setText(title);
+            tv.setTextColor(Color.parseColor(pal.labelText));
+            tv.setTextSize(13);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            lp.topMargin = 12;
+            parent.addView(tv, lp);
+
+            LinearLayout header = new LinearLayout(ctx);
+            header.setOrientation(LinearLayout.HORIZONTAL);
+            header.setGravity(Gravity.CENTER_VERTICAL);
+            header.setPadding(16, 12, 16, 12);
+            header.setBackground(roundedRect(pal.inputBg, pal.inputBorder, 10));
+
+            valueTv = new TextView(ctx);
+            valueTv.setTextColor(Color.parseColor(pal.inputText));
+            valueTv.setTextSize(15);
+            valueTv.setSingleLine(true);
+            header.addView(valueTv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+            arrowTv = new TextView(ctx);
+            arrowTv.setText("▼");
+            arrowTv.setTextColor(Color.parseColor(pal.subText));
+            arrowTv.setTextSize(13);
+            arrowTv.setPadding(12, 0, 4, 0);
+            header.addView(arrowTv);
+
+            LinearLayout.LayoutParams hdrLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            hdrLp.topMargin = 4;
+            parent.addView(header, hdrLp);
+
+            listBox = new LinearLayout(ctx);
+            listBox.setOrientation(LinearLayout.VERTICAL);
+            listBox.setPadding(6, 6, 6, 6);
+            listBox.setBackground(roundedRect(pal.cardBg, pal.cardBorder, 10));
+            listBox.setVisibility(View.GONE);
+
+            optionTvs = new TextView[values.length];
+            for (int i = 0; i < values.length; i++) {
+                final int idx = i;
+                TextView opt = new TextView(ctx);
+                opt.setTextSize(14);
+                opt.setPadding(14, 12, 14, 12);
+                opt.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        setSelectedIndex(idx, true);
+                        setExpanded(false);
+                    }
+                });
+                LinearLayout.LayoutParams optLp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                if (i > 0) optLp.topMargin = 4;
+                listBox.addView(opt, optLp);
+                optionTvs[i] = opt;
+            }
+
+            LinearLayout.LayoutParams listLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            listLp.topMargin = 4;
+            parent.addView(listBox, listLp);
+
+            header.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    setExpanded(!expanded);
+                }
+            });
+
+            renderOptions();
+        }
+
+        void setExpanded(boolean exp) {
+            expanded = exp;
+            listBox.setVisibility(exp ? View.VISIBLE : View.GONE);
+            arrowTv.setText(exp ? "▲" : "▼");
+        }
+
+        void setValue(String val) {
+            int found = 0;
+            if (val != null) {
+                for (int i = 0; i < values.length; i++) {
+                    if (values[i].equalsIgnoreCase(val.trim())) {
+                        found = i;
+                        break;
+                    }
+                }
+            }
+            setSelectedIndex(found, true);
+        }
+
+        void setSelectedIndex(int idx, boolean notify) {
+            if (idx < 0 || idx >= values.length) idx = 0;
+            selectedIndex = idx;
+            renderOptions();
+            if (notify && listener != null) {
+                listener.onChanged(values[selectedIndex]);
+            }
+        }
+
+        String getValue() {
+            return values[selectedIndex];
+        }
+
+        private void renderOptions() {
+            valueTv.setText(labels[selectedIndex]);
+            for (int i = 0; i < optionTvs.length; i++) {
+                boolean sel = (i == selectedIndex);
+                TextView opt = optionTvs[i];
+                opt.setText((sel ? "✓  " : "    ") + labels[i]);
+                opt.setTextColor(Color.parseColor(sel ? pal.testText : pal.inputText));
+                opt.setBackground(sel ? roundedRect(pal.testBg, null, 8) : null);
+            }
+        }
+    }
 
     private static final class Palette {
         final boolean night;
@@ -175,9 +334,15 @@ public final class AiConfigPanel {
         sKeyEt = null;
         sModelEt = null;
         sWuwEt = null;
-        sAsrModeEt = null;
+        sAsrModeDd = null;
+        sTtsModeDd = null;
+        sCloudAsrGroup = null;
+        sCloudTtsGroup = null;
         sAsrUrlEt = null;
-        sTtsModeEt = null;
+        sAsrModelEt = null;
+        sTtsUrlEt = null;
+        sTtsModelEt = null;
+        sTtsVoiceEt = null;
         sStatusTv = null;
         Log.i(TAG, "AiConfigPanel dismissed & LAN server stopped");
     }
@@ -263,9 +428,13 @@ public final class AiConfigPanel {
         if (sKeyEt != null) sKeyEt.setText(c.apiKey);
         if (sModelEt != null) sModelEt.setText(c.model);
         if (sWuwEt != null) sWuwEt.setText(c.customWakeupWord);
-        if (sAsrModeEt != null) sAsrModeEt.setText(c.asrMode);
+        if (sAsrModeDd != null) sAsrModeDd.setValue(c.asrMode);
         if (sAsrUrlEt != null) sAsrUrlEt.setText(c.asrUrl);
-        if (sTtsModeEt != null) sTtsModeEt.setText(c.ttsMode);
+        if (sAsrModelEt != null) sAsrModelEt.setText(c.asrModel);
+        if (sTtsModeDd != null) sTtsModeDd.setValue(c.ttsMode);
+        if (sTtsUrlEt != null) sTtsUrlEt.setText(c.ttsUrl);
+        if (sTtsModelEt != null) sTtsModelEt.setText(c.ttsModel);
+        if (sTtsVoiceEt != null) sTtsVoiceEt.setText(c.ttsVoice);
     }
 
     private static View buildPanelView(Context ctx, String lanUrl, final Palette pal) {
@@ -321,9 +490,53 @@ public final class AiConfigPanel {
         sKeyEt = addField(ctx, left, pal, "API Key (推荐右侧手机扫码粘贴)", true);
         sModelEt = addField(ctx, left, pal, "模型名称 (Model)", false);
         sWuwEt = addField(ctx, left, pal, "自定义唤醒词 (2~8字，如：贾维斯)", false);
-        sAsrModeEt = addField(ctx, left, pal, "ASR 识别模式 (stock=原厂 / cloud=云端高精度接管)", false);
-        sAsrUrlEt = addField(ctx, left, pal, "云端 ASR 地址 (如硅基流动 SenseVoice / Groq Whisper)", false);
-        sTtsModeEt = addField(ctx, left, pal, "TTS 模式 (stock=原厂离线 / cloud_stream=云端流式)", false);
+
+        sAsrModeDd = new DropdownField(ctx, left, pal, "ASR 语音识别模式",
+                ASR_VALUES, ASR_LABELS, new OnSelectionChanged() {
+            @Override
+            public void onChanged(String value) {
+                if (sCloudAsrGroup != null) {
+                    sCloudAsrGroup.setVisibility("cloud".equalsIgnoreCase(value) ? View.VISIBLE : View.GONE);
+                }
+            }
+        });
+        sCloudAsrGroup = new LinearLayout(ctx);
+        sCloudAsrGroup.setOrientation(LinearLayout.VERTICAL);
+        sCloudAsrGroup.setPadding(16, 4, 0, 4);
+        sAsrUrlEt = addField(ctx, sCloudAsrGroup, pal, "云端 ASR 地址 (如硅基流动 SenseVoice / Groq Whisper)", false);
+        sAsrModelEt = addField(ctx, sCloudAsrGroup, pal, "云端 ASR 模型", false);
+        left.addView(sCloudAsrGroup);
+
+        sTtsModeDd = new DropdownField(ctx, left, pal, "TTS 语音播报模式",
+                TTS_VALUES, TTS_LABELS, new OnSelectionChanged() {
+            @Override
+            public void onChanged(String value) {
+                if (sCloudTtsGroup != null) {
+                    sCloudTtsGroup.setVisibility("cloud_stream".equalsIgnoreCase(value) ? View.VISIBLE : View.GONE);
+                }
+            }
+        });
+        sCloudTtsGroup = new LinearLayout(ctx);
+        sCloudTtsGroup.setOrientation(LinearLayout.VERTICAL);
+        sCloudTtsGroup.setPadding(16, 4, 0, 4);
+        LinearLayout ttsPresets = new LinearLayout(ctx);
+        ttsPresets.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams tpLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        tpLp.topMargin = 10;
+        addTtsPresetBtn(ctx, ttsPresets, pal, "硅基流动 CosyVoice2",
+                "https://api.siliconflow.cn/v1/audio/speech",
+                "FunAudioLLM/CosyVoice2-0.5B",
+                "FunAudioLLM/CosyVoice2-0.5B:anna");
+        addTtsPresetBtn(ctx, ttsPresets, pal, "OpenAI TTS",
+                "https://api.openai.com/v1/audio/speech",
+                "tts-1",
+                "nova");
+        sCloudTtsGroup.addView(ttsPresets, tpLp);
+        sTtsUrlEt = addField(ctx, sCloudTtsGroup, pal, "云端 TTS 地址 (OpenAI /v1/audio/speech 兼容)", false);
+        sTtsModelEt = addField(ctx, sCloudTtsGroup, pal, "云端 TTS 模型", false);
+        sTtsVoiceEt = addField(ctx, sCloudTtsGroup, pal, "云端 TTS 音色 (Voice)", false);
+        left.addView(sCloudTtsGroup);
 
         sStatusTv = new TextView(ctx);
         sStatusTv.setText("修改后点「保存并热生效」，或用右侧手机扫码配置");
@@ -377,9 +590,13 @@ public final class AiConfigPanel {
                     obj.put("api_key", sKeyEt.getText().toString().trim());
                     obj.put("model", sModelEt.getText().toString().trim());
                     obj.put("custom_wuw", sWuwEt.getText().toString().trim());
-                    obj.put("asr_mode", sAsrModeEt.getText().toString().trim());
+                    obj.put("asr_mode", sAsrModeDd != null ? sAsrModeDd.getValue() : "stock");
                     obj.put("asr_url", sAsrUrlEt.getText().toString().trim());
-                    obj.put("tts_mode", sTtsModeEt.getText().toString().trim());
+                    obj.put("asr_model", sAsrModelEt.getText().toString().trim());
+                    obj.put("tts_mode", sTtsModeDd != null ? sTtsModeDd.getValue() : "stock");
+                    obj.put("tts_url", sTtsUrlEt.getText().toString().trim());
+                    obj.put("tts_model", sTtsModelEt.getText().toString().trim());
+                    obj.put("tts_voice", sTtsVoiceEt.getText().toString().trim());
                     boolean ok = AiConfig.saveFromJson(obj);
                     sStatusTv.setText(ok ? "保存成功并已热生效 ✓" : "保存失败，请检查存储权限");
                     sStatusTv.setTextColor(Color.parseColor(ok ? pal.okText : pal.errText));
@@ -444,7 +661,7 @@ public final class AiConfigPanel {
     }
 
     private static void addSiliconFlowPresetBtn(Context ctx, LinearLayout row, final Palette pal) {
-        Button b = makeBtn(ctx, "硅基流动(含ASR)", pal.testBg, pal.testText);
+        Button b = makeBtn(ctx, "硅基流动模板", pal.testBg, pal.testText);
         b.setTextSize(13);
         b.setPadding(16, 8, 16, 8);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -455,12 +672,39 @@ public final class AiConfigPanel {
             public void onClick(View v) {
                 if (sUrlEt != null) sUrlEt.setText("https://api.siliconflow.cn/v1/chat/completions");
                 if (sModelEt != null) sModelEt.setText("Qwen/Qwen2.5-7B-Instruct");
-                if (sAsrModeEt != null) sAsrModeEt.setText("cloud");
+                // On 820A, stock Nuance onboard ASR works smoothly without ALSA mic conflict; keep stock
+                if (sAsrModeDd != null) sAsrModeDd.setValue(StockBridge.isE03() ? "cloud" : "stock");
                 if (sAsrUrlEt != null) sAsrUrlEt.setText("https://api.siliconflow.cn/v1/audio/transcriptions");
+                if (sAsrModelEt != null) sAsrModelEt.setText("FunAudioLLM/SenseVoiceSmall");
+                if (sTtsUrlEt != null && TextUtils.isEmpty(sTtsUrlEt.getText().toString().trim())) {
+                    sTtsUrlEt.setText("https://api.siliconflow.cn/v1/audio/speech");
+                }
+                if (sTtsModelEt != null) sTtsModelEt.setText("FunAudioLLM/CosyVoice2-0.5B");
+                if (sTtsVoiceEt != null) sTtsVoiceEt.setText("FunAudioLLM/CosyVoice2-0.5B:anna");
                 if (sStatusTv != null) {
-                    sStatusTv.setText("已套用硅基流动模板（Qwen2.5 + SenseVoiceSmall 语音识别），只需填 API Key 保存即可");
+                    sStatusTv.setText("已套用硅基流动模板（Qwen2.5 7B），只需填 API Key 保存即可");
                     sStatusTv.setTextColor(Color.parseColor(pal.okText));
                 }
+            }
+        });
+        row.addView(b, lp);
+    }
+
+    private static void addTtsPresetBtn(Context ctx, LinearLayout row, Palette pal, String label,
+                                        final String url, final String model, final String voice) {
+        Button b = makeBtn(ctx, label, pal.presetBg, pal.presetText);
+        b.setTextSize(13);
+        b.setPadding(16, 8, 16, 8);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.rightMargin = 10;
+        b.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (sTtsModeDd != null) sTtsModeDd.setValue("cloud_stream");
+                if (sTtsUrlEt != null) sTtsUrlEt.setText(url);
+                if (sTtsModelEt != null) sTtsModelEt.setText(model);
+                if (sTtsVoiceEt != null) sTtsVoiceEt.setText(voice);
             }
         });
         row.addView(b, lp);

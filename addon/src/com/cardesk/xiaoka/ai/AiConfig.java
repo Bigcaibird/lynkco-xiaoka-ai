@@ -87,8 +87,10 @@ public final class AiConfig {
             cfg.apiKey = obj.optString("api_key", "");
             cfg.model = obj.optString("model", cfg.model);
             cfg.systemPrompt = obj.optString("system_prompt", cfg.systemPrompt);
-            cfg.customWakeupWord = obj.optString("custom_wuw", "");
-            cfg.customWakeupDirectLlm = obj.optBoolean("custom_wuw_direct_llm", true);
+            cfg.customWakeupWord = obj.optString("custom_wuw", obj.optString("custom_wakeup_word", ""));
+            cfg.customWakeupDirectLlm = obj.has("custom_wuw_direct_llm")
+                    ? obj.optBoolean("custom_wuw_direct_llm", true)
+                    : obj.optBoolean("custom_wakeup_direct_llm", true);
             cfg.eagerSmartPath = obj.optBoolean("eager_smart_path", true);
             cfg.asrMode = obj.optString("asr_mode", "stock");
             cfg.asrUrl = obj.optString("asr_url", "");

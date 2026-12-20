@@ -17,6 +17,7 @@ import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Zero-dependency reflection bridge into stock XiaoKa internals (both 820A AIXiaokaGUI
@@ -205,6 +206,24 @@ public final class StockBridge {
         if (TextUtils.isEmpty(word)) return;
         String clean = word.trim();
         try {
+            // Check if /sdcard/vr/wuw.cop already contains this exact word to avoid redundant cop re-compiles
+            File wuwFile = new File("/sdcard/vr/wuw.cop");
+            if (wuwFile.exists() && wuwFile.length() > 0) {
+                try {
+                    byte[] bytes = new byte[(int) Math.min(wuwFile.length(), 1024)];
+                    java.io.FileInputStream fis = new java.io.FileInputStream(wuwFile);
+                    int n = fis.read(bytes);
+                    fis.close();
+                    if (n > 0) {
+                        String existing = new String(bytes, 0, n, StandardCharsets.UTF_8);
+                        if (existing.contains(clean)) {
+                            Log.i(TAG, "/sdcard/vr/wuw.cop already has '" + clean + "', skipping redundant cop re-compile");
+                            return;
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
+
             if (sIsE03) {
                 File dir = new File("/sdcard/vr");
                 if (!dir.exists()) dir.mkdirs();
@@ -231,13 +250,24 @@ public final class StockBridge {
             if (onEnd != null) MAIN.post(onEnd);
             return;
         }
+        // One-shot guard ensures onEnd is triggered at most ONCE, preventing infinite VR re-listening loops
+        final AtomicBoolean endGuard = (onEnd != null) ? new AtomicBoolean(false) : null;
+        final Runnable safeOnEnd = (onEnd != null) ? new Runnable() {
+            @Override
+            public void run() {
+                if (endGuard.compareAndSet(false, true)) {
+                    onEnd.run();
+                }
+            }
+        } : null;
+
         try {
             Context ctx = sAppContext;
             if (ctx == null) return;
             if (sIsE03) {
                 Class<?> playCls = Class.forName("com.ecarx.xiaoka.action.XKTtsPlay");
                 Object playMgr = playCls.getMethod("getInstance", Context.class).invoke(null, ctx);
-                if (onEnd != null) {
+                if (safeOnEnd != null) {
                     Class<?> listenerCls = Class.forName("com.ecarx.xiaoka.action.XKTtsPlay$TtsEndListener");
                     Object proxy = Proxy.newProxyInstance(
                             listenerCls.getClassLoader(),
@@ -246,7 +276,7 @@ public final class StockBridge {
                                 @Override
                                 public Object invoke(Object proxyObj, Method method, Object[] args) {
                                     if ("playEnd".equals(method.getName())) {
-                                        MAIN.post(onEnd);
+                                        MAIN.post(safeOnEnd);
                                     }
                                     return null;
                                 }
@@ -256,8 +286,8 @@ public final class StockBridge {
                 Object ok = playCls.getMethod("play", String.class, int.class, String.class)
                         .invoke(playMgr, text, -1, "");
                 Log.i(TAG, "E03 playStockTts invoked ok=" + ok + " text=" + text);
-                if (!Boolean.TRUE.equals(ok) && onEnd != null) {
-                    MAIN.post(onEnd);
+                if (!Boolean.TRUE.equals(ok) && safeOnEnd != null) {
+                    MAIN.post(safeOnEnd);
                 }
                 return;
             }
@@ -271,7 +301,7 @@ public final class StockBridge {
             ttsCls.getMethod("setTtsPlaying", boolean.class).invoke(ttsMgr, true);
             ttsCls.getMethod("playTTS", String.class, int.class).invoke(ttsMgr, text, streamType);
 
-            if (onEnd != null) {
+            if (safeOnEnd != null) {
                 Class<?> listenerCls = Class.forName("com.ecarx.xiaoka.manager.XKTTSManager$TtsEndListener");
                 Object proxy = Proxy.newProxyInstance(
                         listenerCls.getClassLoader(),
@@ -280,7 +310,7 @@ public final class StockBridge {
                             @Override
                             public Object invoke(Object proxyObj, Method method, Object[] args) {
                                 if ("playEnd".equals(method.getName())) {
-                                    MAIN.post(onEnd);
+                                    MAIN.post(safeOnEnd);
                                 }
                                 return null;
                             }
@@ -289,7 +319,7 @@ public final class StockBridge {
             }
         } catch (Throwable t) {
             Log.w(TAG, "playStockTts failed: " + t.getMessage());
-            if (onEnd != null) MAIN.post(onEnd);
+            if (safeOnEnd != null) MAIN.post(safeOnEnd);
         }
     }
 
