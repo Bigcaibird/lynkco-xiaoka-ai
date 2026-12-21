@@ -1,6 +1,9 @@
 package com.cardesk.xiaoka.ai;
 
 import android.text.TextUtils;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -63,7 +66,94 @@ public final class AiIntentArbiter {
             ".*(顺便|并且|而且|同时|然后|再帮我|还要|另外|以及|顺路).*");
 
     private static final Pattern MULTI_ACTION_VERBS = Pattern.compile(
-            "(打开|关闭|调高|调低|增大|减小|升起|降下|播放|暂停|停止|导航|回家|去公司)");
+            "(打开|关闭|开启|关上|升起|降下|调高|调低|增大|减小|播放|暂停|停止|导航|回家|去公司)");
+
+    private static final Pattern CONNECTORS_SPLIT = Pattern.compile(
+            "[,，、;；!！\n\r]+|(?:顺便|并且|而且|同时|然后|再帮我|顺路|另外|还要|以及|还有|再把|再)");
+
+    private static final Pattern VERBS_SPLIT = Pattern.compile(
+            "(打开|关闭|开启|关上|升起|降下|调高|调低|增大|减小|播放|暂停|停止|搜索|搜一下|导航到|去)");
+
+    private static final String[] DOMAIN_KEYWORDS = {
+            "空调", "车窗", "天窗", "座椅", "音乐", "歌", "外循环", "内循环", "除霜", "雨刮", "导航", "温度", "风量", "后视镜"
+    };
+
+    /** Strip conversational fluff from leading/trailing edge of command. */
+    public static String cleanCommand(String s) {
+        if (TextUtils.isEmpty(s)) return "";
+        String t = s.trim();
+        t = t.replaceAll("^(帮我把|帮我|顺便把|顺便|然后再把|然后再|再把|另外把|另外|把|请把|请|还要|同时把|同时|并且把|并且)", "");
+        t = t.replaceAll("[啊吧呢啦哦。！!~]+$", "");
+        return t.trim();
+    }
+
+    /**
+     * Extracts and normalizes sequential sub-commands from compound utterances.
+     * e.g. "把空调调到24度顺便播放我喜欢的音乐" -> ["空调调到24度", "播放我喜欢的音乐"]
+     * e.g. "打开车窗打开空调" -> ["打开车窗", "打开空调"]
+     */
+    public static List<String> extractSequentialCommands(String text) {
+        List<String> res = new ArrayList<>();
+        if (TextUtils.isEmpty(text)) return res;
+
+        String[] parts = CONNECTORS_SPLIT.split(text.trim());
+        for (String p : parts) {
+            String cleanPart = cleanCommand(p);
+            if (TextUtils.isEmpty(cleanPart)) continue;
+
+            Matcher vm = VERBS_SPLIT.matcher(cleanPart);
+            List<Integer> splitIndices = new ArrayList<>();
+            while (vm.find()) {
+                splitIndices.add(vm.start());
+            }
+
+            if (splitIndices.size() >= 2) {
+                for (int i = 0; i < splitIndices.size(); i++) {
+                    int start = splitIndices.get(i);
+                    int end = (i + 1 < splitIndices.size()) ? splitIndices.get(i + 1) : cleanPart.length();
+                    String sub = cleanCommand(cleanPart.substring(start, end));
+                    if (sub.length() >= 2) {
+                        res.add(sub);
+                    }
+                }
+            } else if (splitIndices.size() == 1 && splitIndices.get(0) >= 3) {
+                int vStart = splitIndices.get(0);
+                String before = cleanPart.substring(0, vStart).trim();
+                String after = cleanPart.substring(vStart).trim();
+                boolean beforeHasKw = false;
+                for (String kw : DOMAIN_KEYWORDS) {
+                    if (before.contains(kw)) {
+                        beforeHasKw = true;
+                        break;
+                    }
+                }
+                boolean afterHasKwOrLen = false;
+                for (String kw : DOMAIN_KEYWORDS) {
+                    if (after.contains(kw)) {
+                        afterHasKwOrLen = true;
+                        break;
+                    }
+                }
+                if (!afterHasKwOrLen && after.length() >= 5) {
+                    afterHasKwOrLen = true;
+                }
+
+                if (beforeHasKw && afterHasKwOrLen) {
+                    String b = cleanCommand(before);
+                    String a = cleanCommand(after);
+                    if (b.length() >= 2) res.add(b);
+                    if (a.length() >= 2) res.add(a);
+                } else {
+                    res.add(cleanPart);
+                }
+            } else {
+                if (cleanPart.length() >= 2) {
+                    res.add(cleanPart);
+                }
+            }
+        }
+        return res;
+    }
 
     private static final Pattern SMART_QA_OR_FUZZY = Pattern.compile(
             ".*(为什么|怎么|什么是|什么意思|帮我查|查一下|推荐|讲个|讲一个|翻译|算一下|算算|计算|等于几|是多少|是谁|哪位|介绍一下|科普|限号|限行|"

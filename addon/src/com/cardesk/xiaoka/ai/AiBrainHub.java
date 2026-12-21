@@ -9,10 +9,13 @@ import android.os.Looper;
 import android.text.TextUtils;
 import android.util.Log;
 import android.widget.Toast;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -41,6 +44,7 @@ public final class AiBrainHub {
     private static volatile boolean sAiActiveForTurn = false;
     private static volatile boolean sHoldingVrIdle = false;
     private static volatile boolean sInternalNluDispatch = false;
+    private static volatile long sInternalNluActiveUntilMs = 0L;
 
     /** Hook 0: called at the end of XKApplication.onCreate(). */
     public static void init(Context ctx) {
@@ -299,7 +303,13 @@ public final class AiBrainHub {
                 } else if (fromCloudAsr) {
                     dispatchSequentialNluCommands(new String[]{clean});
                 } else {
-                    Log.i(TAG, "LLM not ready/offline, allowing stock NLU fallback");
+                    List<String> offlineCmds = AiIntentArbiter.extractSequentialCommands(clean);
+                    if (offlineCmds.size() >= 2) {
+                        Log.i(TAG, "LLM offline/unready, but compound car commands detected -> offline dispatch " + offlineCmds.size() + " cmds");
+                        dispatchSequentialNluCommands(offlineCmds.toArray(new String[0]));
+                    } else {
+                        Log.i(TAG, "LLM not ready/offline, allowing stock NLU fallback");
+                    }
                 }
                 break;
 
@@ -326,9 +336,6 @@ public final class AiBrainHub {
      * @return true to suppress stock TTS/bubble because AI Brain owns this turn.
      */
     public static boolean shouldInterceptStockTts(String display, String read, int ttsType) {
-        if (sInternalNluDispatch) {
-            return false;
-        }
         // Never intercept wakeup greeting ("我在", "我在呢", "请说", etc.)
         if (isWakeupGreeting(display, read, ttsType)) {
             Log.i(TAG, "Allowing wakeup greeting ReadTTS: display='" + display + "', read='" + read + "', type=" + ttsType);
@@ -383,6 +390,13 @@ public final class AiBrainHub {
 
     /** Hook 4 helper: check if stock PresenterManager should suppress speech dispatch during AI turns. */
     public static boolean shouldSuppressStockSpeechMsg(Object vrMsg) {
+        long now = System.currentTimeMillis();
+        if (now < sInternalNluActiveUntilMs) {
+            Log.i(TAG, "Permitting stock XKPresenterManager.getSpeechMsg during active internal dispatch window (remaining "
+                    + (sInternalNluActiveUntilMs - now) + "ms)");
+            onVrMsg(vrMsg);
+            return false;
+        }
         if (sAiActiveForTurn && !sInternalNluDispatch) {
             Log.i(TAG, "Suppressing stock XKPresenterManager.getSpeechMsg dispatch during active AI turn");
             return true;
@@ -422,11 +436,46 @@ public final class AiBrainHub {
                     @Override
                     public void onComplete(String finalReply, List<LlmClient.ToolCall> toolCalls) {
                         if (turnId != sTurnSeq.get()) return;
+                        if (toolCalls == null) {
+                            toolCalls = new ArrayList<>();
+                        }
+                        // 1. Extract embedded tool calls from text response if any
+                        List<LlmClient.ToolCall> embedded = extractEmbeddedToolCalls(finalReply);
+                        if (!embedded.isEmpty()) {
+                            toolCalls.addAll(embedded);
+                        }
+
+                        // 2. Execute parsed tool calls
                         String toolSummary = executeToolCalls(toolCalls);
+
+                        // 3. Fallback: If no car command tool call executed, check if user request contains compound car commands
+                        if (TextUtils.isEmpty(toolSummary)) {
+                            List<String> fallbackCmds = AiIntentArbiter.extractSequentialCommands(userText);
+                            if (fallbackCmds.size() >= 2) {
+                                Log.i(TAG, "LLM returned no tool call, fallback extractor found "
+                                        + fallbackCmds.size() + " commands -> executing sequentially!");
+                                String[] cmds = fallbackCmds.toArray(new String[0]);
+                                dispatchSequentialNluCommands(cmds);
+                                StringBuilder joined = new StringBuilder();
+                                for (String c : cmds) {
+                                    if (joined.length() > 0) joined.append("、");
+                                    joined.append(AiIntentArbiter.cleanCommand(c));
+                                }
+                                toolSummary = "好的，已为您执行：" + joined + "。";
+                            }
+                        }
+
+                        // 4. Sanitize and resolve spoken response
                         String cleanReply = sanitizeLlmReply(finalReply);
-                        String spoken = !TextUtils.isEmpty(cleanReply) ? cleanReply : toolSummary;
-                        if (TextUtils.isEmpty(spoken)) {
-                            spoken = "已为您处理完成。";
+                        String spoken;
+                        if (!TextUtils.isEmpty(toolSummary)) {
+                            if (TextUtils.isEmpty(cleanReply) || isRefusalOrStrayReply(cleanReply)) {
+                                spoken = toolSummary;
+                            } else {
+                                spoken = cleanReply;
+                            }
+                        } else {
+                            spoken = !TextUtils.isEmpty(cleanReply) ? cleanReply : "已为您处理完成。";
                         }
                         boolean shouldContinue = sContinuousChatMode;
                         speakAndContinue(spoken, shouldContinue);
@@ -452,27 +501,119 @@ public final class AiBrainHub {
         });
     }
 
+    private static boolean isRefusalOrStrayReply(String text) {
+        if (TextUtils.isEmpty(text)) return true;
+        String t = text.trim();
+        return t.contains("抱歉") || t.contains("无法控制") || t.contains("我是一个语言模型")
+                || t.contains("无法直接操作") || t.contains("不能操作") || t.contains("没有权限")
+                || t.contains("作为一个人工智能") || t.contains("作为一个AI") || t.length() < 3;
+    }
+
+    private static List<LlmClient.ToolCall> extractEmbeddedToolCalls(String text) {
+        List<LlmClient.ToolCall> list = new ArrayList<>();
+        if (TextUtils.isEmpty(text)) return list;
+        Matcher m1 = Pattern.compile("(?s)<tool_call>(.*?)</tool_call>").matcher(text);
+        while (m1.find()) {
+            tryParseToolCall(m1.group(1).trim(), list);
+        }
+        Matcher m2 = Pattern.compile("(?s)```(?:json)?\\s*(\\{.*?\\})\\s*```").matcher(text);
+        while (m2.find()) {
+            tryParseToolCall(m2.group(1).trim(), list);
+        }
+        if (list.isEmpty() && text.contains("exec_car_commands")) {
+            Matcher m3 = Pattern.compile("(?s)(\\{\\s*\"name\"\\s*:\\s*\"exec_car_commands\"\\s*,.*?\\})").matcher(text);
+            while (m3.find()) {
+                tryParseToolCall(m3.group(1).trim(), list);
+            }
+        }
+        return list;
+    }
+
+    private static void tryParseToolCall(String jsonStr, List<LlmClient.ToolCall> out) {
+        try {
+            JSONObject obj = new JSONObject(jsonStr);
+            String name = obj.optString("name", "");
+            if (TextUtils.isEmpty(name)) {
+                JSONObject fn = obj.optJSONObject("function");
+                if (fn != null) {
+                    name = fn.optString("name", "");
+                    obj = fn;
+                }
+            }
+            if (!TextUtils.isEmpty(name)) {
+                LlmClient.ToolCall tc = new LlmClient.ToolCall();
+                tc.name = name;
+                Object args = obj.opt("arguments");
+                if (args instanceof JSONObject) {
+                    tc.argumentsJson = args.toString();
+                } else if (args instanceof String) {
+                    tc.argumentsJson = (String) args;
+                } else {
+                    tc.argumentsJson = obj.toString();
+                }
+                out.add(tc);
+            }
+        } catch (Throwable ignored) {}
+    }
+
     private static String executeToolCalls(List<LlmClient.ToolCall> calls) {
         if (calls == null || calls.isEmpty()) return "";
         StringBuilder summary = new StringBuilder();
         for (LlmClient.ToolCall tc : calls) {
             if (tc == null || TextUtils.isEmpty(tc.name)) continue;
             try {
-                JSONObject args = TextUtils.isEmpty(tc.argumentsJson)
-                        ? new JSONObject() : new JSONObject(tc.argumentsJson);
+                String rawArgs = tc.argumentsJson == null ? "" : tc.argumentsJson.trim();
+                JSONObject args = null;
+                JSONArray directArr = null;
+                if (rawArgs.startsWith("[")) {
+                    try {
+                        directArr = new JSONArray(rawArgs);
+                    } catch (Throwable ignored) {}
+                } else if (!rawArgs.isEmpty()) {
+                    try {
+                        args = new JSONObject(rawArgs);
+                    } catch (Throwable ignored) {}
+                }
+                if (args == null) args = new JSONObject();
+
                 if ("exec_car_commands".equals(tc.name)) {
-                    JSONArray arr = args.optJSONArray("commands");
-                    if (arr != null && arr.length() > 0) {
-                        String[] cmds = new String[arr.length()];
-                        StringBuilder joined = new StringBuilder();
-                        for (int i = 0; i < arr.length(); i++) {
-                            cmds[i] = arr.optString(i, "").trim();
-                            if (!TextUtils.isEmpty(cmds[i])) {
-                                if (joined.length() > 0) joined.append("、");
-                                joined.append(cmds[i]);
+                    List<String> cmdList = new ArrayList<>();
+                    if (directArr != null) {
+                        for (int i = 0; i < directArr.length(); i++) {
+                            String c = directArr.optString(i, "").trim();
+                            if (!TextUtils.isEmpty(c)) cmdList.add(c);
+                        }
+                    } else {
+                        JSONArray arr = args.optJSONArray("commands");
+                        if (arr == null) arr = args.optJSONArray("actions");
+                        if (arr == null) arr = args.optJSONArray("cmds");
+                        if (arr != null) {
+                            for (int i = 0; i < arr.length(); i++) {
+                                String c = arr.optString(i, "").trim();
+                                if (!TextUtils.isEmpty(c)) cmdList.add(c);
+                            }
+                        } else {
+                            String single = args.optString("commands",
+                                    args.optString("command", args.optString("action", "")));
+                            if (!TextUtils.isEmpty(single)) {
+                                List<String> extracted = AiIntentArbiter.extractSequentialCommands(single);
+                                if (!extracted.isEmpty()) {
+                                    cmdList.addAll(extracted);
+                                } else {
+                                    cmdList.add(single);
+                                }
                             }
                         }
+                    }
+
+                    if (!cmdList.isEmpty()) {
+                        String[] cmds = cmdList.toArray(new String[0]);
                         dispatchSequentialNluCommands(cmds);
+                        StringBuilder joined = new StringBuilder();
+                        for (String c : cmds) {
+                            if (joined.length() > 0) joined.append("、");
+                            joined.append(AiIntentArbiter.cleanCommand(c));
+                        }
                         if (joined.length() > 0) {
                             summary.append("好的，已为您执行：").append(joined).append("。");
                         } else {
@@ -526,14 +667,22 @@ public final class AiBrainHub {
 
     private static void dispatchSequentialNluCommands(final String[] cmds) {
         if (cmds == null || cmds.length == 0) return;
+        long totalDurationMs = (cmds.length * 850L) + 8000L;
+        sInternalNluActiveUntilMs = System.currentTimeMillis() + totalDurationMs;
         sInternalNluDispatch = true;
+        Log.i(TAG, "Starting sequential NLU dispatch for " + cmds.length + " commands, active window " + totalDurationMs + "ms");
+
         for (int i = 0; i < cmds.length; i++) {
-            final String cmd = cmds[i];
+            final String rawCmd = cmds[i];
+            if (TextUtils.isEmpty(rawCmd)) continue;
+            final String cmd = AiIntentArbiter.cleanCommand(rawCmd);
             if (TextUtils.isEmpty(cmd)) continue;
+
             final boolean isLast = (i == cmds.length - 1);
             MAIN.postDelayed(new Runnable() {
                 @Override
                 public void run() {
+                    Log.i(TAG, "Dispatching sequential command [" + cmd + "]");
                     if (!StockBridge.handleMediaCommand(cmd, false)) {
                         StockBridge.sendTextToNlu(cmd);
                     }
@@ -542,11 +691,12 @@ public final class AiBrainHub {
                             @Override
                             public void run() {
                                 sInternalNluDispatch = false;
+                                Log.i(TAG, "Sequential NLU dispatch completed");
                             }
-                        }, 1200L);
+                        }, 2500L);
                     }
                 }
-            }, i * 650L);
+            }, i * 850L);
         }
     }
 

@@ -213,7 +213,7 @@ public final class LlmClient {
         t1.put("type", "function");
         JSONObject f1 = new JSONObject();
         f1.put("name", "exec_car_commands");
-        f1.put("description", "执行一条或多条车机控制、空调、车窗、座椅加热通风或音乐播放指令（如：打开空调、空调调到22度、打开主驾座椅通风、播放周杰伦的歌、下一首）。");
+        f1.put("description", "执行一条或多条车机控制、空调、车窗、座椅加热通风、除霜、循环或音乐播放控制指令。当用户包含车控/音乐意图（即使是多条连续指令）时必须调用此工具。");
         JSONObject p1 = new JSONObject();
         p1.put("type", "object");
         JSONObject props1 = new JSONObject();
@@ -222,7 +222,7 @@ public final class LlmClient {
         JSONObject itemProp = new JSONObject();
         itemProp.put("type", "string");
         cmdsProp.put("items", itemProp);
-        cmdsProp.put("description", "拆解后的标准中文车控或音乐指令列表");
+        cmdsProp.put("description", "拆解后的标准简短中文车控或音乐指令列表，例如：[\"打开车窗\", \"空调调到24度\", \"播放我喜欢的音乐\", \"下一首\"]");
         props1.put("commands", cmdsProp);
         p1.put("properties", props1);
         p1.put("required", new JSONArray().put("commands"));
