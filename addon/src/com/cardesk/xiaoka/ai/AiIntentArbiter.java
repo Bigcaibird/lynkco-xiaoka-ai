@@ -17,6 +17,7 @@ public final class AiIntentArbiter {
         ENTER_CONTINUOUS_CHAT,
         EXIT_CONTINUOUS_CHAT,
         LOCAL_SCENE_MACRO,
+        DIRECT_MEDIA_ACTION,
         EAGER_LLM,
         ALLOW_STOCK_WITH_FALLBACK
     }
@@ -29,6 +30,30 @@ public final class AiIntentArbiter {
 
     private static final Pattern EXIT_CHAT_PATTERN = Pattern.compile(
             "^(退下|退出|退出聊天|退出智能模式|好了|没事了|不用了|关闭语音|闭嘴|再见|拜拜)[啊吧呢啦哦。！!]*$");
+
+    public static final Pattern MEDIA_FAVORITE_PLAY = Pattern.compile(
+            "^(播放|放|听|打开|来首|来一个|播)?(我的|我)?最?(喜欢|收藏)(的|夹)?(音乐|歌曲|歌|歌单)?[啊吧呢啦哦。！!]*$");
+
+    public static final Pattern MEDIA_RESUME_PLAY = Pattern.compile(
+            "^(播放|继续播放|播放音乐|放歌|放音乐|听歌|听音乐|打开音乐|来首歌|音乐播放|音乐起|来点音乐|播放歌曲|放歌曲)[啊吧呢啦哦。！!]*$");
+
+    public static final Pattern MEDIA_PAUSE = Pattern.compile(
+            "^(暂停|暂停播放|暂停音乐|别放了|停止播放|停止音乐|别唱了|先别放了|关闭音乐|关闭播放)[啊吧呢啦哦。！!]*$");
+
+    public static final Pattern MEDIA_NEXT = Pattern.compile(
+            "^(下一首|下一首歌|切歌|换首歌|换一首|切一首歌|下一个|换歌|切到下一首)[啊吧呢啦哦。！!]*$");
+
+    public static final Pattern MEDIA_PREV = Pattern.compile(
+            "^(上一首|上一首歌|切到上一首|上一个|前一首)[啊吧呢啦哦。！!]*$");
+
+    public static final Pattern MEDIA_COLLECT = Pattern.compile(
+            "^(收藏|收藏这首歌|收藏音乐|喜欢这首歌|加到收藏|加入收藏|把这首歌收藏|爱心)[啊吧呢啦哦。！!]*$");
+
+    public static final Pattern MEDIA_UNCOLLECT = Pattern.compile(
+            "^(取消收藏|取消喜欢|移出收藏|不喜欢了)[啊吧呢啦哦。！!]*$");
+
+    public static final Pattern MEDIA_SEARCH_PLAY = Pattern.compile(
+            "^(播放|想听|来一首|来首|听一首|放一首|放首|搜一首|搜一下|搜索)(.+)$");
 
     private static final Pattern SIMPLE_STOCK_FAST_PATH = Pattern.compile(
             "^(打开|关闭|调高|调低|增大|减小|暂停|继续|停止|播放|上一首|下一首|切歌|重播|收藏|取消收藏|"
@@ -64,6 +89,11 @@ public final class AiIntentArbiter {
         // Check local scene macros first (zero latency, works offline!)
         if (findMatchingMacro(t) != null) {
             return Decision.LOCAL_SCENE_MACRO;
+        }
+
+        // Direct media actions (zero latency, multi-channel dispatch, works offline & with 3rd-party players)
+        if (isMediaCommand(t)) {
+            return Decision.DIRECT_MEDIA_ACTION;
         }
 
         if (forceLlm || continuousChat) {
@@ -113,6 +143,36 @@ public final class AiIntentArbiter {
             }
         }
         return null;
+    }
+
+    public static boolean isNonMusicSearch(String t) {
+        if (TextUtils.isEmpty(t)) return true;
+        return t.contains("收音机") || t.contains("电台") || t.contains("广播")
+                || t.contains("FM") || t.contains("fm") || t.contains("新闻")
+                || t.contains("视频") || t.contains("电影") || t.contains("电视剧")
+                || t.contains("导航") || t.contains("路况") || t.contains("加油站")
+                || t.contains("停车场") || t.contains("美食") || t.contains("餐厅")
+                || t.contains("天气");
+    }
+
+    public static boolean isMediaCommand(String text) {
+        if (TextUtils.isEmpty(text)) return false;
+        String t = text.trim();
+        if (MEDIA_FAVORITE_PLAY.matcher(t).matches()
+                || MEDIA_RESUME_PLAY.matcher(t).matches()
+                || MEDIA_PAUSE.matcher(t).matches()
+                || MEDIA_NEXT.matcher(t).matches()
+                || MEDIA_PREV.matcher(t).matches()
+                || MEDIA_COLLECT.matcher(t).matches()
+                || MEDIA_UNCOLLECT.matcher(t).matches()) {
+            return true;
+        }
+        java.util.regex.Matcher m = MEDIA_SEARCH_PLAY.matcher(t);
+        if (m.matches()) {
+            String target = m.group(2).trim();
+            return !isNonMusicSearch(target) && target.length() >= 1 && target.length() <= 15;
+        }
+        return false;
     }
 
     /** Detect stock "I don't understand" / weak fallback phrases. */

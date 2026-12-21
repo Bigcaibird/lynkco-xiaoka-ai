@@ -247,6 +247,12 @@ public final class AiBrainHub {
                 + " seat=" + sLastMicPosition + " continuous=" + sContinuousChatMode);
 
         switch (decision) {
+            case DIRECT_MEDIA_ACTION:
+                sAiActiveForTurn = true;
+                sHoldingVrIdle = false;
+                StockBridge.handleMediaCommand(clean, true);
+                break;
+
             case OPEN_AI_CONFIG:
                 sAiActiveForTurn = true;
                 sHoldingVrIdle = false;
@@ -528,7 +534,9 @@ public final class AiBrainHub {
             MAIN.postDelayed(new Runnable() {
                 @Override
                 public void run() {
-                    StockBridge.sendTextToNlu(cmd);
+                    if (!StockBridge.handleMediaCommand(cmd, false)) {
+                        StockBridge.sendTextToNlu(cmd);
+                    }
                     if (isLast) {
                         MAIN.postDelayed(new Runnable() {
                             @Override
