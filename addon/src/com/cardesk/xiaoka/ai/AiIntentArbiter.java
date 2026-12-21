@@ -84,6 +84,11 @@ public final class AiIntentArbiter {
         String t = s.trim();
         t = t.replaceAll("^(帮我把|帮我|顺便把|顺便|然后再把|然后再|再把|另外把|另外|把|请把|请|还要|同时把|同时|并且把|并且)", "");
         t = t.replaceAll("[啊吧呢啦哦。！!~]+$", "");
+        // Normalize common ASR stutter/verb reduplication: "打开开" -> "打开", "关关" -> "关闭", "开开" -> "打开"
+        t = t.replaceAll("^(打开|开启)开+", "$1");
+        t = t.replaceAll("^(关闭|关上)关+", "$1");
+        t = t.replaceAll("^开开+", "打开");
+        t = t.replaceAll("^关关+", "关闭");
         return t.trim();
     }
 
