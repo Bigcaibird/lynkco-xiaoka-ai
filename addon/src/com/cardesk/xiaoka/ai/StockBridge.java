@@ -149,17 +149,66 @@ public final class StockBridge {
             @Override
             public void run() {
                 try {
+                    Context ctx = sAppContext;
+                    if (ctx == null) return;
                     if (sIsE03) {
-                        Context ctx = sAppContext;
-                        if (ctx == null) return;
-                        Class<?> cls = Class.forName("com.ecarx.xiaoka.domain.flow.XKFlowWindowManager");
-                        Object mgr = cls.getMethod("getInstance", Context.class).invoke(null, ctx);
-                        cls.getMethod("removeVrView", boolean.class, int.class).invoke(mgr, true, 2);
+                        try {
+                            Class<?> cls = Class.forName("com.ecarx.xiaoka.domain.flow.XKFlowWindowManager");
+                            Object mgr = cls.getMethod("getInstance", Context.class).invoke(null, ctx);
+                            cls.getMethod("removeVrView", boolean.class, int.class).invoke(mgr, true, 2);
+                            Log.i(TAG, "E03 closeFlowWindow: removeVrView(true, 2) invoked");
+                        } catch (Throwable t) {
+                            Log.w(TAG, "E03 removeVrView failed: " + t.getMessage());
+                        }
+                        try {
+                            Class<?> easCls = Class.forName("com.ecarx.xiaoka.EasServiceManager");
+                            Object easMgr = easCls.getMethod("getInstance").invoke(null);
+                            try {
+                                easCls.getMethod("abortVrEngine", boolean.class, int.class).invoke(easMgr, true, 2);
+                            } catch (NoSuchMethodException e) {
+                                easCls.getMethod("abortVrEngine").invoke(easMgr);
+                            }
+                            Log.i(TAG, "E03 closeFlowWindow: abortVrEngine invoked");
+                        } catch (Throwable t) {
+                            Log.w(TAG, "E03 abortVrEngine failed: " + t.getMessage());
+                        }
                         return;
                     }
-                    Class<?> cls = Class.forName("com.ecarx.xiaoka.base.logic.XKSystemLogic");
-                    Object logic = cls.getMethod("getInstance").invoke(null);
-                    cls.getMethod("handleIdelMsg").invoke(logic);
+
+                    // 820A: dismiss floating window and abort VR listening engine
+                    Object exitReason = null;
+                    try {
+                        Class<?> reasonCls = Class.forName("com.ecarx.xiaoka.base.protobuf.System$ExitReason");
+                        exitReason = reasonCls.getMethod("valueOf", String.class).invoke(null, "Exit_Reason_Initiative");
+                    } catch (Throwable t) {
+                        Log.w(TAG, "820A resolve Exit_Reason_Initiative failed: " + t.getMessage());
+                    }
+
+                    if (exitReason != null) {
+                        try {
+                            Class<?> mgrCls = Class.forName("com.ecarx.xiaoka.domain.flow.XKFlowWindowManager");
+                            Object mgr = mgrCls.getMethod("getInstance", Context.class).invoke(null, ctx);
+                            mgrCls.getMethod("removeVrView", boolean.class, exitReason.getClass()).invoke(mgr, true, exitReason);
+                            Log.i(TAG, "820A closeFlowWindow: removeVrView(true, Exit_Reason_Initiative) invoked");
+                        } catch (Throwable t) {
+                            Log.w(TAG, "820A removeVrView failed: " + t.getMessage());
+                        }
+
+                        try {
+                            Class<?> logicCls = Class.forName("com.ecarx.xiaoka.base.logic.XKSystemLogic");
+                            Object logic = logicCls.getMethod("getInstance").invoke(null);
+                            logicCls.getMethod("sendAbortVrMsg", boolean.class, exitReason.getClass()).invoke(logic, true, exitReason);
+                            Log.i(TAG, "820A closeFlowWindow: sendAbortVrMsg(true, Exit_Reason_Initiative) invoked");
+                        } catch (Throwable t) {
+                            Log.w(TAG, "820A sendAbortVrMsg failed: " + t.getMessage());
+                        }
+                    }
+
+                    try {
+                        Class<?> cls = Class.forName("com.ecarx.xiaoka.base.logic.XKSystemLogic");
+                        Object logic = cls.getMethod("getInstance").invoke(null);
+                        cls.getMethod("handleIdelMsg").invoke(logic);
+                    } catch (Throwable ignored) {}
                 } catch (Throwable t) {
                     Log.w(TAG, "closeFlowWindow failed: " + t.getMessage());
                 }

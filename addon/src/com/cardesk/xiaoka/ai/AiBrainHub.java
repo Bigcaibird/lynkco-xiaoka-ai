@@ -274,15 +274,27 @@ public final class AiBrainHub {
 
             case EXIT_CONTINUOUS_CHAT:
                 sContinuousChatMode = false;
-                sAiActiveForTurn = true;
+                sAiActiveForTurn = false;
                 sHoldingVrIdle = false;
                 LlmClient.clearHistory();
                 StreamTtsPlayer.stop();
                 StockBridge.showAiBubbleText("好的，有需要随时叫我。");
+                final java.util.concurrent.atomic.AtomicBoolean closeGuard =
+                        new java.util.concurrent.atomic.AtomicBoolean(false);
+                final Runnable doClose = new Runnable() {
+                    @Override
+                    public void run() {
+                        if (closeGuard.compareAndSet(false, true)) {
+                            StockBridge.closeFlowWindow();
+                        }
+                    }
+                };
+                // Fail-safe close after 1200ms in case TTS is silent or slow
+                MAIN.postDelayed(doClose, 1200L);
                 StreamTtsPlayer.speak("好的，有需要随时叫我。", new Runnable() {
                     @Override
                     public void run() {
-                        StockBridge.closeFlowWindow();
+                        MAIN.postDelayed(doClose, 300L);
                     }
                 });
                 break;
@@ -702,9 +714,12 @@ public final class AiBrainHub {
 
     private static void speakAndContinue(final String text, final boolean continueListening) {
         StockBridge.showAiBubbleText(text);
-        StreamTtsPlayer.speak(text, new Runnable() {
+        final java.util.concurrent.atomic.AtomicBoolean finished =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
+        final Runnable onTtsFinished = new Runnable() {
             @Override
             public void run() {
+                if (!finished.compareAndSet(false, true)) return;
                 sAiActiveForTurn = false;
                 if (continueListening && AiConfig.get().continuousDialogSec > 0) {
                     MAIN.postDelayed(new Runnable() {
@@ -726,7 +741,14 @@ public final class AiBrainHub {
                     }, 800L);
                 }
             }
-        });
+        };
+
+        // Fail-safe for non-continuous dialogs: if TTS never completes, close window after 4s
+        if (!continueListening) {
+            MAIN.postDelayed(onTtsFinished, 4000L);
+        }
+
+        StreamTtsPlayer.speak(text, onTtsFinished);
     }
 
     /**
