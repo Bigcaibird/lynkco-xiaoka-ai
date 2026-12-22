@@ -503,13 +503,23 @@ public final class StockBridge {
     }
 
     public static boolean handleMediaCommand(String text) {
-        return handleMediaCommand(text, true);
+        return handleMediaCommand(text, true, null);
     }
 
     public static boolean handleMediaCommand(String text, boolean speakFeedback) {
-        if (TextUtils.isEmpty(text)) return false;
+        return handleMediaCommand(text, speakFeedback, null);
+    }
+
+    public static boolean handleMediaCommand(String text, boolean speakFeedback, final Runnable onComplete) {
+        if (TextUtils.isEmpty(text)) {
+            if (onComplete != null) MAIN.post(onComplete);
+            return false;
+        }
         final String clean = text.trim();
-        if (!AiIntentArbiter.isMediaCommand(clean)) return false;
+        if (!AiIntentArbiter.isMediaCommand(clean)) {
+            if (onComplete != null) MAIN.post(onComplete);
+            return false;
+        }
 
         String feedback = "";
         if (AiIntentArbiter.MEDIA_FAVORITE_PLAY.matcher(clean).find()) {
@@ -553,6 +563,7 @@ public final class StockBridge {
             StreamTtsPlayer.speak(finalFb, new Runnable() {
                 @Override
                 public void run() {
+                    if (onComplete != null) MAIN.post(onComplete);
                     MAIN.postDelayed(new Runnable() {
                         @Override
                         public void run() {
@@ -561,6 +572,8 @@ public final class StockBridge {
                     }, 500L);
                 }
             });
+        } else if (onComplete != null) {
+            MAIN.post(onComplete);
         }
         return true;
     }

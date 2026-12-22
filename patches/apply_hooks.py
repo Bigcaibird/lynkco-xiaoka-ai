@@ -209,7 +209,7 @@ def main() -> None:
         "Hook 10: PcmPlugin.singleDataCallback (Cloud ASR PCM tap)",
     )
 
-    # 11. XKSystemLogic.handleVRwakeupMsg -> CloudAsrClient.startCaptureIfEnabled()
+    # 11. XKSystemLogic.handleVRwakeupMsg -> AiBrainHub.onVrWakeupStarted()
     patch_once(
         sys_smali,
         ".method public handleVRwakeupMsg(Lcom/ecarx/xiaoka/base/protobuf/System$VRwakeup;)V\n"
@@ -218,6 +218,20 @@ def main() -> None:
         "    .locals 1\n\n"
         "    invoke-static {}, Lcom/cardesk/xiaoka/ai/AiBrainHub;->onVrWakeupStarted()V",
         "Hook 11: XKSystemLogic.handleVRwakeupMsg (Cloud ASR start)",
+    )
+
+    # 13. XKSystemLogic.sendStartVRMsg -> AiBrainHub.onButtonWakeup(action)
+    # Ensures steering-wheel voice button (PTT) wakeup resets per-turn AI state and starts Cloud ASR capture.
+    patch_once(
+        sys_smali,
+        "    .line 1462\n"
+        "    :cond_0\n"
+        "    invoke-static {}, Landroid/os/SystemClock;->elapsedRealtime()J",
+        "    .line 1462\n"
+        "    :cond_0\n"
+        "    invoke-static {p1}, Lcom/cardesk/xiaoka/ai/AiBrainHub;->onButtonWakeup(I)V\n\n"
+        "    invoke-static {}, Landroid/os/SystemClock;->elapsedRealtime()J",
+        "Hook 13: XKSystemLogic.sendStartVRMsg (PTT/button wakeup state reset)",
     )
 
     # Hook 12: XKFlowWindowManager invalid window type (-1) fallback to TYPE_APPLICATION_OVERLAY (2038)

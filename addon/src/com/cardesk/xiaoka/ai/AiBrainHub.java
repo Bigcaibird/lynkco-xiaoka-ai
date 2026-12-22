@@ -89,12 +89,30 @@ public final class AiBrainHub {
 
     /** Hook 11: called at top of XKSystemLogic.handleVRwakeupMsg(VRwakeup). */
     public static void onVrWakeupStarted() {
+        sTurnSeq.incrementAndGet();
+        sHoldingVrIdle = false;
+        sAiActiveForTurn = false;
+        sStockDomainHandled = false;
+        sForceLlmNextTurn = false;
+        sLastFinalAsr = "";
+        sLastFinalAsrMs = 0L;
+        StreamTtsPlayer.stop();
+        CloudAsrClient.startCaptureIfEnabled();
+    }
+
+    /** Hook 13: called from XKSystemLogic.sendStartVRMsg(int) on steering-wheel voice button (PTT) wakeup. */
+    public static void onButtonWakeup(int action) {
+        sTurnSeq.incrementAndGet();
+        sLastWuwWord = "";
+        sForceLlmNextTurn = false;
         sHoldingVrIdle = false;
         sAiActiveForTurn = false;
         sStockDomainHandled = false;
         sLastFinalAsr = "";
         sLastFinalAsrMs = 0L;
+        StreamTtsPlayer.stop();
         CloudAsrClient.startCaptureIfEnabled();
+        Log.i(TAG, "Button/PTT wakeup (action=" + action + ") -> reset turn state");
     }
 
     /** E03 Hook 1: called from EasServiceManager$3.startVrView(). */
@@ -158,6 +176,7 @@ public final class AiBrainHub {
 
     /** Overloaded Hook 2: receives wuwType from WuwEventMsg.getWuwType().getNumber(). */
     public static void onWakeup(String wuwWord, int micPosition, int wuwType) {
+        sTurnSeq.incrementAndGet();
         sLastWuwWord = wuwWord == null ? "" : wuwWord.trim();
         sLastMicPosition = micPosition;
         sStockDomainHandled = false;
@@ -170,11 +189,12 @@ public final class AiBrainHub {
 
         AiConfig cfg = AiConfig.get();
         // In Nuance 19B, stock wakeup words are "你好领克" / "嗨领克".
-        // When custom WUW is trained, custom wakeup events have wuwWord matching customWakeupWord
-        // or an empty/custom string (or wuwType == 2).
+        // Only treat non-empty non-stock words (or explicit wuwType == 2) as custom WUW;
+        // empty wuwWord (e.g. E03 startVrView / steering-wheel button PTT) must NOT trigger custom WUW greeting.
         boolean isStockWuw = sLastWuwWord.contains("领克") || sLastWuwWord.contains("lynkco");
         boolean isCustomWuw = (wuwType == 2)
                 || (!TextUtils.isEmpty(cfg.customWakeupWord)
+                    && !TextUtils.isEmpty(sLastWuwWord)
                     && (!isStockWuw || sLastWuwWord.contains(cfg.customWakeupWord)));
 
         if (cfg.enabled && isCustomWuw) {
@@ -254,7 +274,21 @@ public final class AiBrainHub {
             case DIRECT_MEDIA_ACTION:
                 sAiActiveForTurn = true;
                 sHoldingVrIdle = false;
-                StockBridge.handleMediaCommand(clean, true);
+                sInternalNluActiveUntilMs = System.currentTimeMillis() + 3000L;
+                final java.util.concurrent.atomic.AtomicBoolean mediaResetGuard =
+                        new java.util.concurrent.atomic.AtomicBoolean(false);
+                final Runnable resetMediaTurn = new Runnable() {
+                    @Override
+                    public void run() {
+                        if (mediaResetGuard.compareAndSet(false, true)) {
+                            sAiActiveForTurn = false;
+                            sHoldingVrIdle = false;
+                        }
+                    }
+                };
+                // Fail-safe reset so a media command never leaves sAiActiveForTurn stuck true
+                MAIN.postDelayed(resetMediaTurn, 3000L);
+                StockBridge.handleMediaCommand(clean, true, resetMediaTurn);
                 break;
 
             case OPEN_AI_CONFIG:
