@@ -1,5 +1,7 @@
 package com.cardesk.xiaoka.ai;
 
+import android.app.Activity;
+import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -579,95 +581,70 @@ public final class StockBridge {
     }
 
     public static void playFavoriteMusic(final String text) {
-        sendCarDeskMediaBroadcast("play_favorite", "", null);
-        callMediaCenterPlay(1, "", "", text);
-        sendQqFavoriteAction();
-        MAIN.postDelayed(new Runnable() {
+        sendCarDeskMediaBroadcast("play_favorite", "", null, new Runnable() {
             @Override
             public void run() {
-                sendTextToNlu(text);
+                callMediaCenterPlay(1, "", "", text);
             }
-        }, 300L);
+        });
     }
 
     public static void resumePlayMusic(final String text) {
-        sendCarDeskMediaBroadcast("play", "", null);
-        callMediaCenterPlayCtrl("playCtrlPlay");
-        dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY);
-        sendQqControlUri(0);
-        sendQqControlBroadcast(0);
-        MAIN.postDelayed(new Runnable() {
+        sendCarDeskMediaBroadcast("play", "", null, new Runnable() {
             @Override
             public void run() {
-                sendTextToNlu(text);
+                callMediaCenterPlayCtrl("playCtrlPlay");
+                dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY);
             }
-        }, 300L);
+        });
     }
 
     public static void pauseMusic(final String text) {
-        sendCarDeskMediaBroadcast("pause", "", null);
-        callMediaCenterPlayCtrl("playCtrlPause");
-        dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE);
-        sendQqControlUri(1);
-        sendQqControlBroadcast(1);
-        MAIN.postDelayed(new Runnable() {
+        sendCarDeskMediaBroadcast("pause", "", null, new Runnable() {
             @Override
             public void run() {
-                sendTextToNlu(text);
+                callMediaCenterPlayCtrl("playCtrlPause");
+                dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE);
             }
-        }, 300L);
+        });
     }
 
     public static void nextTrack(final String text) {
-        sendCarDeskMediaBroadcast("next", "", null);
-        callMediaCenterPlayCtrl("playCtrlNext");
-        dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT);
-        sendQqControlUri(3);
-        sendQqControlBroadcast(3);
-        MAIN.postDelayed(new Runnable() {
+        sendCarDeskMediaBroadcast("next", "", null, new Runnable() {
             @Override
             public void run() {
-                sendTextToNlu(text);
+                callMediaCenterPlayCtrl("playCtrlNext");
+                dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT);
             }
-        }, 300L);
+        });
     }
 
     public static void prevTrack(final String text) {
-        sendCarDeskMediaBroadcast("previous", "", null);
-        callMediaCenterPlayCtrl("playCtrlPrevious");
-        dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS);
-        sendQqControlUri(2);
-        sendQqControlBroadcast(2);
-        MAIN.postDelayed(new Runnable() {
+        sendCarDeskMediaBroadcast("previous", "", null, new Runnable() {
             @Override
             public void run() {
-                sendTextToNlu(text);
+                callMediaCenterPlayCtrl("playCtrlPrevious");
+                dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS);
             }
-        }, 300L);
+        });
     }
 
     public static void collectMusic(final boolean favorited, final String text) {
-        sendCarDeskMediaBroadcast(favorited ? "collect" : "uncollect", "", favorited);
-        callMediaCenterPlayCtrlCollect(0, favorited);
-        sendQqControlUri(favorited ? 5 : 6);
-        MAIN.postDelayed(new Runnable() {
+        sendCarDeskMediaBroadcast(favorited ? "collect" : "uncollect", "", favorited, new Runnable() {
             @Override
             public void run() {
-                sendTextToNlu(text);
+                callMediaCenterPlayCtrlCollect(0, favorited);
             }
-        }, 300L);
+        });
     }
 
     public static void searchAndPlayMusic(final String kw, final String text) {
-        sendCarDeskMediaBroadcast("search_play", kw, null);
-        callMediaCenterPlay(-1, kw, "", text);
-        sendQqSearchAction(kw);
-        MAIN.postDelayed(new Runnable() {
+        sendCarDeskMediaBroadcast("search_play", kw, null, new Runnable() {
             @Override
             public void run() {
-                sendTextToNlu(text);
+                callMediaCenterPlay(-1, kw, "", text);
             }
-        }, 300L);
+        });
     }
 
     public static void dispatchMediaKey(int keyCode) {
@@ -687,17 +664,39 @@ public final class StockBridge {
     }
 
     public static void sendCarDeskMediaBroadcast(String cmd, String keyword, Boolean favorited) {
+        sendCarDeskMediaBroadcast(cmd, keyword, favorited, null);
+    }
+
+    /**
+     * 通过有序广播把媒体语音指令交给增强桌面按用户设定的默认媒体源统一路由（Sonora/QQ/网易云/汽水/积木）。
+     * 仅当增强桌面未接管（未返回 RESULT_OK）时才执行 fallback，避免重复下发或误唤起 QQ 音乐。
+     */
+    public static void sendCarDeskMediaBroadcast(
+            final String cmd, final String keyword, final Boolean favorited, final Runnable fallback) {
         Context ctx = sAppContext;
-        if (ctx == null) return;
+        if (ctx == null) {
+            if (fallback != null) MAIN.post(fallback);
+            return;
+        }
         try {
             Intent intent = new Intent("com.cardesk.media.VOICE_CMD");
             intent.putExtra("cmd", cmd);
             if (!TextUtils.isEmpty(keyword)) intent.putExtra("keyword", keyword);
             if (favorited != null) intent.putExtra("favorited", favorited.booleanValue());
-            ctx.sendBroadcast(intent);
-            Log.i(TAG, "sendCarDeskMediaBroadcast cmd=" + cmd + " kw=" + keyword + " fav=" + favorited);
+            ctx.sendOrderedBroadcast(intent, null, new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent resultIntent) {
+                    boolean handled = (getResultCode() == Activity.RESULT_OK);
+                    Log.i(TAG, "sendCarDeskMediaBroadcast result cmd=" + cmd + " handled=" + handled);
+                    if (!handled && fallback != null) {
+                        fallback.run();
+                    }
+                }
+            }, MAIN, Activity.RESULT_CANCELED, null, null);
+            Log.i(TAG, "sendCarDeskMediaBroadcast(ordered) cmd=" + cmd + " kw=" + keyword + " fav=" + favorited);
         } catch (Throwable t) {
             Log.w(TAG, "sendCarDeskMediaBroadcast failed: " + t.getMessage());
+            if (fallback != null) MAIN.post(fallback);
         }
     }
 
@@ -743,66 +742,5 @@ public final class StockBridge {
         } catch (Throwable t) {
             Log.w(TAG, "callMediaCenterPlayCtrlCollect failed: " + t.getMessage());
         }
-    }
-
-    public static void sendQqControlUri(int m0) {
-        Context ctx = sAppContext;
-        if (ctx == null) return;
-        try {
-            Uri uri = Uri.parse("qqmusiccar://?action=20&m0=" + m0);
-            Intent intent = new Intent(Intent.ACTION_VIEW, uri);
-            intent.setPackage("com.tencent.qqmusiccar");
-            ctx.sendBroadcast(intent);
-        } catch (Throwable ignored) {}
-    }
-
-    public static void sendQqControlBroadcast(int action) {
-        Context ctx = sAppContext;
-        if (ctx == null) return;
-        try {
-            Intent intent = new Intent("com.tencent.qqmusiccar.action");
-            intent.setPackage("com.tencent.qqmusiccar");
-            intent.putExtra("action", action);
-            intent.putExtra("pull_from", 45124L);
-            ctx.sendBroadcast(intent);
-        } catch (Throwable ignored) {}
-    }
-
-    public static void sendQqFavoriteAction() {
-        Context ctx = sAppContext;
-        if (ctx == null) return;
-        try {
-            Intent intent = new Intent("com.tencent.qqmusiccar.action");
-            intent.setComponent(new ComponentName("com.tencent.qqmusiccar", "com.tencent.qqmusiccar.app.activity.DispacherActivityForThird"));
-            intent.putExtra("action", 4);
-            intent.putExtra("pull_from", 45124L);
-            intent.putExtra("m1", true);
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            ctx.startActivity(intent);
-        } catch (Throwable ignored) {
-            try {
-                Intent bIntent = new Intent("com.tencent.qqmusiccar.action");
-                bIntent.setPackage("com.tencent.qqmusiccar");
-                bIntent.putExtra("action", 4);
-                bIntent.putExtra("m1", true);
-                ctx.sendBroadcast(bIntent);
-            } catch (Throwable ignored2) {}
-        }
-    }
-
-    public static void sendQqSearchAction(String keyword) {
-        Context ctx = sAppContext;
-        if (ctx == null || TextUtils.isEmpty(keyword)) return;
-        try {
-            String base64Key = Base64.encodeToString(keyword.trim().getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
-            Intent intent = new Intent("com.tencent.qqmusiccar.action");
-            intent.setComponent(new ComponentName("com.tencent.qqmusiccar", "com.tencent.qqmusiccar.app.activity.DispacherActivityForThird"));
-            intent.putExtra("action", 8);
-            intent.putExtra("pull_from", 45124L);
-            intent.putExtra("search_key", base64Key);
-            intent.putExtra("m1", true);
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            ctx.startActivity(intent);
-        } catch (Throwable ignored) {}
     }
 }
