@@ -95,65 +95,34 @@ public final class LlmClient {
             }
 
             StringBuilder replyBuf = new StringBuilder();
+            StringBuilder rawNonSseBuf = new StringBuilder();
             Map<Integer, ToolCall> toolMap = new HashMap<>();
             long lastUiPush = 0L;
+            boolean sawSseData = false;
 
             try (BufferedReader br = new BufferedReader(
                     new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
                 String line;
                 while ((line = br.readLine()) != null) {
-                    if (line.isEmpty() || !line.startsWith("data:")) {
+                    if (line.isEmpty()) {
                         continue;
                     }
+                    if (!line.startsWith("data:")) {
+                        if (!sawSseData) {
+                            rawNonSseBuf.append(line);
+                        }
+                        continue;
+                    }
+                    sawSseData = true;
                     String data = line.substring(5).trim();
                     if ("[DONE]".equals(data)) {
                         break;
                     }
                     try {
                         JSONObject chunk = new JSONObject(data);
-                        JSONArray choices = chunk.optJSONArray("choices");
-                        if (choices == null || choices.length() == 0) continue;
-                        JSONObject choice = choices.getJSONObject(0);
-                        JSONObject delta = choice.optJSONObject("delta");
-                        if (delta == null) {
-                            // Some proxies return non-streaming message in one shot
-                            delta = choice.optJSONObject("message");
-                        }
-                        if (delta == null) continue;
-
-                        String content = delta.optString("content", "");
-                        if (!TextUtils.isEmpty(content) && !"null".equals(content)) {
-                            replyBuf.append(content);
-                            long now = System.currentTimeMillis();
-                            if (now - lastUiPush >= 120L) {
-                                lastUiPush = now;
-                                cb.onPartialText(cleanForCar(replyBuf.toString()));
-                            }
-                        }
-
-                        JSONArray tcArr = delta.optJSONArray("tool_calls");
-                        if (tcArr != null) {
-                            for (int i = 0; i < tcArr.length(); i++) {
-                                JSONObject tcObj = tcArr.getJSONObject(i);
-                                int idx = tcObj.optInt("index", i);
-                                ToolCall tc = toolMap.get(idx);
-                                if (tc == null) {
-                                    tc = new ToolCall();
-                                    tc.argumentsJson = "";
-                                    toolMap.put(idx, tc);
-                                }
-                                String id = tcObj.optString("id", "");
-                                if (!TextUtils.isEmpty(id)) tc.id = id;
-                                JSONObject fn = tcObj.optJSONObject("function");
-                                if (fn != null) {
-                                    String name = fn.optString("name", "");
-                                    if (!TextUtils.isEmpty(name)) tc.name = name;
-                                    String args = fn.optString("arguments", "");
-                                    if (!TextUtils.isEmpty(args)) {
-                                        tc.argumentsJson = tc.argumentsJson + args;
-                                    }
-                                }
-                            }
+                        long now = System.currentTimeMillis();
+                        if (consumeChoiceChunk(chunk, replyBuf, toolMap, cb, now, lastUiPush)) {
+                            lastUiPush = now;
                         }
                     } catch (Throwable parseErr) {
                         Log.d(TAG, "Skip SSE chunk: " + parseErr.getMessage());
@@ -161,11 +130,36 @@ public final class LlmClient {
                 }
             }
 
+            // Fallback for proxies/gateways that return a single non-streaming JSON body despite stream=true
+            if (!sawSseData && rawNonSseBuf.length() > 0) {
+                try {
+                    JSONObject bodyObj = new JSONObject(rawNonSseBuf.toString().trim());
+                    consumeChoiceChunk(bodyObj, replyBuf, toolMap, cb, System.currentTimeMillis(), 0L);
+                } catch (Throwable parseErr) {
+                    Log.w(TAG, "Failed to parse non-SSE JSON body: " + parseErr.getMessage());
+                }
+            }
+
             String finalText = cleanForCar(replyBuf.toString());
-            List<ToolCall> calls = new ArrayList<>(toolMap.values());
+            List<ToolCall> calls = new ArrayList<>();
+            List<Integer> sortedIdx = new ArrayList<>(toolMap.keySet());
+            java.util.Collections.sort(sortedIdx);
+            for (Integer idx : sortedIdx) {
+                ToolCall tc = toolMap.get(idx);
+                if (tc != null && !TextUtils.isEmpty(tc.name)) {
+                    calls.add(tc);
+                }
+            }
+            Log.i(TAG, "chatStream done: replyLen=" + finalText.length()
+                    + " toolCalls=" + calls.size() + " sawSse=" + sawSseData);
+            for (ToolCall tc : calls) {
+                Log.i(TAG, "  toolCall name=" + tc.name + " args=" + tc.argumentsJson);
+            }
             appendHistory("user", userText);
             if (!TextUtils.isEmpty(finalText)) {
                 appendHistory("assistant", finalText);
+            } else if (!calls.isEmpty()) {
+                appendHistory("assistant", "[已调用工具执行车控指令]");
             }
             cb.onComplete(finalText, calls);
         } catch (Throwable t) {
@@ -178,16 +172,100 @@ public final class LlmClient {
         }
     }
 
+    private static final String MANDATORY_TOOL_RULE =
+            "\n【车控执行准则】\n"
+            + "1. 涉及车控（空调/车窗/座椅加热通风/除霜/循环/后视镜/氛围灯等）、音乐播放或导航时，必须且只能通过调用工具执行（车控/音乐调用 exec_car_commands，导航调用 amap_navigate）。严禁在未调用工具时口头声称已完成或已执行。\n"
+            + "2. 遇到单条或多条连续指令时，必须在 exec_car_commands 的 commands 列表中逐项拆解为干净简短的标准中文指令（如 [\"打开空调\", \"打开车窗\", \"播放我喜欢的音乐\"]），严禁遗漏任何一条指令。";
+
+    private static boolean consumeChoiceChunk(
+            JSONObject chunk,
+            StringBuilder replyBuf,
+            Map<Integer, ToolCall> toolMap,
+            Callback cb,
+            long now,
+            long lastUiPush) throws Exception {
+        JSONArray choices = chunk.optJSONArray("choices");
+        if (choices == null || choices.length() == 0) return false;
+        JSONObject choice = choices.getJSONObject(0);
+        JSONObject delta = choice.optJSONObject("delta");
+        if (delta == null) {
+            delta = choice.optJSONObject("message");
+        }
+        if (delta == null) return false;
+
+        boolean pushedUi = false;
+        String content = safeOptString(delta, "content");
+        if (!TextUtils.isEmpty(content)) {
+            replyBuf.append(content);
+            if (now - lastUiPush >= 120L) {
+                pushedUi = true;
+                cb.onPartialText(cleanForCar(replyBuf.toString()));
+            }
+        }
+
+        JSONArray tcArr = delta.optJSONArray("tool_calls");
+        if (tcArr != null) {
+            for (int i = 0; i < tcArr.length(); i++) {
+                JSONObject tcObj = tcArr.getJSONObject(i);
+                int idx = tcObj.optInt("index", i);
+                ToolCall tc = toolMap.get(idx);
+                if (tc == null) {
+                    tc = new ToolCall();
+                    tc.argumentsJson = "";
+                    toolMap.put(idx, tc);
+                }
+                String id = safeOptString(tcObj, "id");
+                if (!TextUtils.isEmpty(id)) tc.id = id;
+                JSONObject fn = tcObj.optJSONObject("function");
+                if (fn != null) {
+                    String name = safeOptString(fn, "name");
+                    if (!TextUtils.isEmpty(name)) {
+                        if (TextUtils.isEmpty(tc.name)) {
+                            tc.name = name;
+                        } else if (!tc.name.equals(name)) {
+                            tc.name = tc.name + name;
+                        }
+                    }
+                    if (fn.has("arguments") && !fn.isNull("arguments")) {
+                        Object rawArgs = fn.opt("arguments");
+                        if (rawArgs instanceof JSONObject || rawArgs instanceof JSONArray) {
+                            tc.argumentsJson = rawArgs.toString();
+                        } else if (rawArgs instanceof String) {
+                            String argsStr = (String) rawArgs;
+                            if (!TextUtils.isEmpty(argsStr) && !"null".equals(argsStr)) {
+                                tc.argumentsJson = tc.argumentsJson + argsStr;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return pushedUi;
+    }
+
+    private static String safeOptString(JSONObject obj, String key) {
+        if (obj == null || !obj.has(key) || obj.isNull(key)) {
+            return "";
+        }
+        String val = obj.optString(key, "");
+        return "null".equals(val) ? "" : val;
+    }
+
     private static JSONObject buildRequestBody(AiConfig cfg, String userText, int micPosition) throws Exception {
         JSONObject req = new JSONObject();
         req.put("model", cfg.model);
         req.put("stream", true);
         req.put("temperature", 0.6);
 
+        String sysPrompt = cfg.systemPrompt == null ? "" : cfg.systemPrompt;
+        if (!sysPrompt.contains("exec_car_commands") || !sysPrompt.contains("严禁在未调用工具时口头声称已完成")) {
+            sysPrompt = sysPrompt + MANDATORY_TOOL_RULE;
+        }
+
         JSONArray messages = new JSONArray();
         JSONObject sys = new JSONObject();
         sys.put("role", "system");
-        sys.put("content", cfg.systemPrompt + "\n[实时车况] " + StockBridge.buildCarContextSummary(micPosition));
+        sys.put("content", sysPrompt + "\n[实时车况] " + StockBridge.buildCarContextSummary(micPosition));
         messages.put(sys);
 
         synchronized (LlmClient.class) {

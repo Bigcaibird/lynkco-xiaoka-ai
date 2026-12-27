@@ -147,6 +147,15 @@ public final class StockBridge {
     }
 
     public static void closeFlowWindow() {
+        closeFlowWindowInternal(true);
+    }
+
+    /** Dismiss only the floating UI overlay without aborting the stock VR/NLU engine session. */
+    public static void dismissFlowWindowOnly() {
+        closeFlowWindowInternal(false);
+    }
+
+    private static void closeFlowWindowInternal(final boolean abortVrEngine) {
         MAIN.post(new Runnable() {
             @Override
             public void run() {
@@ -158,26 +167,28 @@ public final class StockBridge {
                             Class<?> cls = Class.forName("com.ecarx.xiaoka.domain.flow.XKFlowWindowManager");
                             Object mgr = cls.getMethod("getInstance", Context.class).invoke(null, ctx);
                             cls.getMethod("removeVrView", boolean.class, int.class).invoke(mgr, true, 2);
-                            Log.i(TAG, "E03 closeFlowWindow: removeVrView(true, 2) invoked");
+                            Log.i(TAG, "E03 closeFlowWindow(abort=" + abortVrEngine + "): removeVrView(true, 2) invoked");
                         } catch (Throwable t) {
                             Log.w(TAG, "E03 removeVrView failed: " + t.getMessage());
                         }
-                        try {
-                            Class<?> easCls = Class.forName("com.ecarx.xiaoka.EasServiceManager");
-                            Object easMgr = easCls.getMethod("getInstance").invoke(null);
+                        if (abortVrEngine) {
                             try {
-                                easCls.getMethod("abortVrEngine", boolean.class, int.class).invoke(easMgr, true, 2);
-                            } catch (NoSuchMethodException e) {
-                                easCls.getMethod("abortVrEngine").invoke(easMgr);
+                                Class<?> easCls = Class.forName("com.ecarx.xiaoka.EasServiceManager");
+                                Object easMgr = easCls.getMethod("getInstance").invoke(null);
+                                try {
+                                    easCls.getMethod("abortVrEngine", boolean.class, int.class).invoke(easMgr, true, 2);
+                                } catch (NoSuchMethodException e) {
+                                    easCls.getMethod("abortVrEngine").invoke(easMgr);
+                                }
+                                Log.i(TAG, "E03 closeFlowWindow: abortVrEngine invoked");
+                            } catch (Throwable t) {
+                                Log.w(TAG, "E03 abortVrEngine failed: " + t.getMessage());
                             }
-                            Log.i(TAG, "E03 closeFlowWindow: abortVrEngine invoked");
-                        } catch (Throwable t) {
-                            Log.w(TAG, "E03 abortVrEngine failed: " + t.getMessage());
                         }
                         return;
                     }
 
-                    // 820A: dismiss floating window and abort VR listening engine
+                    // 820A: dismiss floating window, and optionally abort VR listening engine
                     Object exitReason = null;
                     try {
                         Class<?> reasonCls = Class.forName("com.ecarx.xiaoka.base.protobuf.System$ExitReason");
@@ -191,26 +202,30 @@ public final class StockBridge {
                             Class<?> mgrCls = Class.forName("com.ecarx.xiaoka.domain.flow.XKFlowWindowManager");
                             Object mgr = mgrCls.getMethod("getInstance", Context.class).invoke(null, ctx);
                             mgrCls.getMethod("removeVrView", boolean.class, exitReason.getClass()).invoke(mgr, true, exitReason);
-                            Log.i(TAG, "820A closeFlowWindow: removeVrView(true, Exit_Reason_Initiative) invoked");
+                            Log.i(TAG, "820A closeFlowWindow(abort=" + abortVrEngine + "): removeVrView(true, Exit_Reason_Initiative) invoked");
                         } catch (Throwable t) {
                             Log.w(TAG, "820A removeVrView failed: " + t.getMessage());
                         }
 
-                        try {
-                            Class<?> logicCls = Class.forName("com.ecarx.xiaoka.base.logic.XKSystemLogic");
-                            Object logic = logicCls.getMethod("getInstance").invoke(null);
-                            logicCls.getMethod("sendAbortVrMsg", boolean.class, exitReason.getClass()).invoke(logic, true, exitReason);
-                            Log.i(TAG, "820A closeFlowWindow: sendAbortVrMsg(true, Exit_Reason_Initiative) invoked");
-                        } catch (Throwable t) {
-                            Log.w(TAG, "820A sendAbortVrMsg failed: " + t.getMessage());
+                        if (abortVrEngine) {
+                            try {
+                                Class<?> logicCls = Class.forName("com.ecarx.xiaoka.base.logic.XKSystemLogic");
+                                Object logic = logicCls.getMethod("getInstance").invoke(null);
+                                logicCls.getMethod("sendAbortVrMsg", boolean.class, exitReason.getClass()).invoke(logic, true, exitReason);
+                                Log.i(TAG, "820A closeFlowWindow: sendAbortVrMsg(true, Exit_Reason_Initiative) invoked");
+                            } catch (Throwable t) {
+                                Log.w(TAG, "820A sendAbortVrMsg failed: " + t.getMessage());
+                            }
                         }
                     }
 
-                    try {
-                        Class<?> cls = Class.forName("com.ecarx.xiaoka.base.logic.XKSystemLogic");
-                        Object logic = cls.getMethod("getInstance").invoke(null);
-                        cls.getMethod("handleIdelMsg").invoke(logic);
-                    } catch (Throwable ignored) {}
+                    if (abortVrEngine) {
+                        try {
+                            Class<?> cls = Class.forName("com.ecarx.xiaoka.base.logic.XKSystemLogic");
+                            Object logic = cls.getMethod("getInstance").invoke(null);
+                            cls.getMethod("handleIdelMsg").invoke(logic);
+                        } catch (Throwable ignored) {}
+                    }
                 } catch (Throwable t) {
                     Log.w(TAG, "closeFlowWindow failed: " + t.getMessage());
                 }
@@ -238,25 +253,27 @@ public final class StockBridge {
     }
 
     /** Forward a natural-language command into stock 25-domain NLU (+ third-party music bridge). */
-    public static void sendTextToNlu(String text) {
-        if (TextUtils.isEmpty(text)) return;
+    public static boolean sendTextToNlu(String text) {
+        if (TextUtils.isEmpty(text)) return false;
         try {
             if (sIsE03) {
                 Context ctx = sAppContext;
-                if (ctx == null) return;
+                if (ctx == null) return false;
                 Intent intent = new Intent("ecarx.intent.action.ECARX_TEXT_TO_NLU");
                 intent.setPackage("com.ecarx.xiaoka");
                 intent.putExtra("msg", text);
                 ctx.sendBroadcast(intent);
                 Log.i(TAG, "E03 sendTextToNlu (ECARX_TEXT_TO_NLU -> XSFEASVRService): " + text);
-                return;
+                return true;
             }
             Class<?> cls = Class.forName("com.ecarx.xiaoka.base.logic.XKSystemLogic");
             Object logic = cls.getMethod("getInstance").invoke(null);
             cls.getMethod("sendTextToNlu", String.class).invoke(logic, text);
             Log.i(TAG, "sendTextToNlu: " + text);
+            return true;
         } catch (Throwable t) {
             Log.w(TAG, "sendTextToNlu failed: " + t.getMessage());
+            return false;
         }
     }
 
@@ -565,13 +582,16 @@ public final class StockBridge {
             StreamTtsPlayer.speak(finalFb, new Runnable() {
                 @Override
                 public void run() {
-                    if (onComplete != null) MAIN.post(onComplete);
-                    MAIN.postDelayed(new Runnable() {
-                        @Override
-                        public void run() {
-                            closeFlowWindow();
-                        }
-                    }, 500L);
+                    if (onComplete != null) {
+                        MAIN.post(onComplete);
+                    } else {
+                        MAIN.postDelayed(new Runnable() {
+                            @Override
+                            public void run() {
+                                dismissFlowWindowOnly();
+                            }
+                        }, 500L);
+                    }
                 }
             });
         } else if (onComplete != null) {
@@ -584,7 +604,9 @@ public final class StockBridge {
         sendCarDeskMediaBroadcast("play_favorite", "", null, new Runnable() {
             @Override
             public void run() {
-                callMediaCenterPlay(1, "", "", text);
+                if (!callMediaCenterPlay(1, "", "", text)) {
+                    sendTextToNlu(text);
+                }
             }
         });
     }
@@ -593,8 +615,14 @@ public final class StockBridge {
         sendCarDeskMediaBroadcast("play", "", null, new Runnable() {
             @Override
             public void run() {
-                callMediaCenterPlayCtrl("playCtrlPlay");
-                dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY);
+                if (sIsE03) {
+                    if (!sendTextToNlu(text)) {
+                        dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY);
+                    }
+                } else {
+                    callMediaCenterPlayCtrl("playCtrlPlay");
+                    dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY);
+                }
             }
         });
     }
@@ -603,8 +631,14 @@ public final class StockBridge {
         sendCarDeskMediaBroadcast("pause", "", null, new Runnable() {
             @Override
             public void run() {
-                callMediaCenterPlayCtrl("playCtrlPause");
-                dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE);
+                if (sIsE03) {
+                    if (!sendTextToNlu(text)) {
+                        dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE);
+                    }
+                } else {
+                    callMediaCenterPlayCtrl("playCtrlPause");
+                    dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE);
+                }
             }
         });
     }
@@ -613,8 +647,14 @@ public final class StockBridge {
         sendCarDeskMediaBroadcast("next", "", null, new Runnable() {
             @Override
             public void run() {
-                callMediaCenterPlayCtrl("playCtrlNext");
-                dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT);
+                if (sIsE03) {
+                    if (!sendTextToNlu(text)) {
+                        dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT);
+                    }
+                } else {
+                    callMediaCenterPlayCtrl("playCtrlNext");
+                    dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT);
+                }
             }
         });
     }
@@ -623,8 +663,14 @@ public final class StockBridge {
         sendCarDeskMediaBroadcast("previous", "", null, new Runnable() {
             @Override
             public void run() {
-                callMediaCenterPlayCtrl("playCtrlPrevious");
-                dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS);
+                if (sIsE03) {
+                    if (!sendTextToNlu(text)) {
+                        dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS);
+                    }
+                } else {
+                    callMediaCenterPlayCtrl("playCtrlPrevious");
+                    dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS);
+                }
             }
         });
     }
@@ -633,7 +679,9 @@ public final class StockBridge {
         sendCarDeskMediaBroadcast(favorited ? "collect" : "uncollect", "", favorited, new Runnable() {
             @Override
             public void run() {
-                callMediaCenterPlayCtrlCollect(0, favorited);
+                if (!callMediaCenterPlayCtrlCollect(0, favorited)) {
+                    sendTextToNlu(text);
+                }
             }
         });
     }
@@ -642,7 +690,9 @@ public final class StockBridge {
         sendCarDeskMediaBroadcast("search_play", kw, null, new Runnable() {
             @Override
             public void run() {
-                callMediaCenterPlay(-1, kw, "", text);
+                if (!callMediaCenterPlay(-1, kw, "", text)) {
+                    sendTextToNlu(text);
+                }
             }
         });
     }
@@ -700,11 +750,11 @@ public final class StockBridge {
         }
     }
 
-    public static void callMediaCenterPlay(int targetPlayType, String song, String artist, String rawText) {
+    public static boolean callMediaCenterPlay(int targetPlayType, String song, String artist, String rawText) {
         try {
             Class<?> mcpCls = Class.forName("com.ecarx.xiaoka.manager.MediaCenterProcess");
             Object mcp = mcpCls.getMethod("getInstance").invoke(null);
-            if (mcp == null) return;
+            if (mcp == null) return false;
             Class<?> qmrCls = Class.forName("ecarx.xsf.mediacenter.vr.QMusicResult");
             Object qmr = qmrCls.newInstance();
             qmrCls.getField("operation").setInt(qmr, 1);
@@ -715,32 +765,38 @@ public final class StockBridge {
             qmrCls.getField("artist").set(qmr, artist != null ? artist : "");
             mcpCls.getMethod("handlePlayMusic", qmrCls).invoke(mcp, qmr);
             Log.i(TAG, "callMediaCenterPlay targetPlayType=" + targetPlayType + " song=" + song);
+            return true;
         } catch (Throwable t) {
             Log.w(TAG, "callMediaCenterPlay failed: " + t.getMessage());
+            return false;
         }
     }
 
-    public static void callMediaCenterPlayCtrl(String method) {
+    public static boolean callMediaCenterPlayCtrl(String method) {
         try {
             Class<?> mcpCls = Class.forName("com.ecarx.xiaoka.manager.MediaCenterProcess");
             Object mcp = mcpCls.getMethod("getInstance").invoke(null);
-            if (mcp == null) return;
+            if (mcp == null) return false;
             mcpCls.getMethod(method).invoke(mcp);
             Log.i(TAG, "callMediaCenterPlayCtrl " + method);
+            return true;
         } catch (Throwable t) {
             Log.w(TAG, "callMediaCenterPlayCtrl " + method + " failed: " + t.getMessage());
+            return false;
         }
     }
 
-    public static void callMediaCenterPlayCtrlCollect(int type, boolean favorited) {
+    public static boolean callMediaCenterPlayCtrlCollect(int type, boolean favorited) {
         try {
             Class<?> mcpCls = Class.forName("com.ecarx.xiaoka.manager.MediaCenterProcess");
             Object mcp = mcpCls.getMethod("getInstance").invoke(null);
-            if (mcp == null) return;
+            if (mcp == null) return false;
             mcpCls.getMethod("playCtrlCollect", int.class, boolean.class).invoke(mcp, type, favorited);
             Log.i(TAG, "callMediaCenterPlayCtrlCollect type=" + type + " fav=" + favorited);
+            return true;
         } catch (Throwable t) {
             Log.w(TAG, "callMediaCenterPlayCtrlCollect failed: " + t.getMessage());
+            return false;
         }
     }
 }

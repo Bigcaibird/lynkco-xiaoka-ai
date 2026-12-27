@@ -45,6 +45,7 @@ public final class AiBrainHub {
     private static volatile boolean sHoldingVrIdle = false;
     private static volatile boolean sInternalNluDispatch = false;
     private static volatile long sInternalNluActiveUntilMs = 0L;
+    private static volatile long sPendingNluFinishMs = 0L;
 
     /** Hook 0: called at the end of XKApplication.onCreate(). */
     public static void init(Context ctx) {
@@ -94,6 +95,9 @@ public final class AiBrainHub {
         sAiActiveForTurn = false;
         sStockDomainHandled = false;
         sForceLlmNextTurn = false;
+        sPendingNluFinishMs = 0L;
+        sInternalNluDispatch = false;
+        sInternalNluActiveUntilMs = 0L;
         sLastFinalAsr = "";
         sLastFinalAsrMs = 0L;
         StreamTtsPlayer.stop();
@@ -108,6 +112,9 @@ public final class AiBrainHub {
         sHoldingVrIdle = false;
         sAiActiveForTurn = false;
         sStockDomainHandled = false;
+        sPendingNluFinishMs = 0L;
+        sInternalNluDispatch = false;
+        sInternalNluActiveUntilMs = 0L;
         sLastFinalAsr = "";
         sLastFinalAsrMs = 0L;
         StreamTtsPlayer.stop();
@@ -182,6 +189,9 @@ public final class AiBrainHub {
         sStockDomainHandled = false;
         sAiActiveForTurn = false;
         sHoldingVrIdle = false;
+        sPendingNluFinishMs = 0L;
+        sInternalNluDispatch = false;
+        sInternalNluActiveUntilMs = 0L;
         sLastFinalAsr = "";
         sLastFinalAsrMs = 0L;
         StreamTtsPlayer.stop();
@@ -225,11 +235,15 @@ public final class AiBrainHub {
             return;
         }
 
+        final int turnId = sTurnSeq.incrementAndGet();
         final String clean = text.trim();
         sLastFinalAsr = clean;
         sLastFinalAsrMs = System.currentTimeMillis();
         sStockDomainHandled = false;
         sAiActiveForTurn = false;
+        sPendingNluFinishMs = 0L;
+        sInternalNluDispatch = false;
+        sInternalNluActiveUntilMs = 0L;
 
         // If Cloud ASR takeover is enabled, transcribe captured 16kHz PCM first and override stock ASR.
         if (cfg.isCloudAsrReady() && StockBridge.isNetworkAvailable()) {
@@ -241,13 +255,14 @@ public final class AiBrainHub {
                     MAIN.post(new Runnable() {
                         @Override
                         public void run() {
+                            if (turnId != sTurnSeq.get()) return;
                             String resolved = TextUtils.isEmpty(transcript) ? clean : transcript.trim();
                             if (fromCloud) {
                                 StockBridge.showAsrBubbleText(resolved);
                             }
                             sAiActiveForTurn = false;
                             sHoldingVrIdle = false;
-                            handleResolvedAsr(resolved, fromCloud);
+                            handleResolvedAsr(resolved, fromCloud, turnId);
                         }
                     });
                 }
@@ -255,10 +270,11 @@ public final class AiBrainHub {
             return;
         }
 
-        handleResolvedAsr(clean, false);
+        handleResolvedAsr(clean, false, turnId);
     }
 
-    private static void handleResolvedAsr(final String clean, final boolean fromCloudAsr) {
+    private static void handleResolvedAsr(final String clean, final boolean fromCloudAsr, final int turnId) {
+        if (turnId != sTurnSeq.get()) return;
         AiConfig cfg = AiConfig.get();
         sLastFinalAsr = clean;
         sLastFinalAsrMs = System.currentTimeMillis();
@@ -268,21 +284,31 @@ public final class AiBrainHub {
 
         AiIntentArbiter.Decision decision = AiIntentArbiter.evaluate(clean, forceLlm, sContinuousChatMode);
         Log.i(TAG, "ASR final='" + clean + "' fromCloud=" + fromCloudAsr + " decision=" + decision
-                + " seat=" + sLastMicPosition + " continuous=" + sContinuousChatMode);
+                + " seat=" + sLastMicPosition + " continuous=" + sContinuousChatMode + " turn=" + turnId);
 
         switch (decision) {
             case DIRECT_MEDIA_ACTION:
                 sAiActiveForTurn = true;
                 sHoldingVrIdle = false;
-                sInternalNluActiveUntilMs = System.currentTimeMillis() + 3000L;
+                sInternalNluActiveUntilMs = Math.max(sInternalNluActiveUntilMs, System.currentTimeMillis() + 3000L);
                 final java.util.concurrent.atomic.AtomicBoolean mediaResetGuard =
                         new java.util.concurrent.atomic.AtomicBoolean(false);
                 final Runnable resetMediaTurn = new Runnable() {
                     @Override
                     public void run() {
                         if (mediaResetGuard.compareAndSet(false, true)) {
-                            sAiActiveForTurn = false;
-                            sHoldingVrIdle = false;
+                            if (turnId == sTurnSeq.get()) {
+                                sAiActiveForTurn = false;
+                                sHoldingVrIdle = false;
+                                MAIN.postDelayed(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        if (turnId == sTurnSeq.get() && !sAiActiveForTurn) {
+                                            StockBridge.dismissFlowWindowOnly();
+                                        }
+                                    }
+                                }, 500L);
+                            }
                         }
                     }
                 };
@@ -295,7 +321,7 @@ public final class AiBrainHub {
                 sAiActiveForTurn = true;
                 sHoldingVrIdle = false;
                 AiConfigPanel.show(StockBridge.getAppContext());
-                speakAndContinue("已为您打开小咔AI配置页，可以用手机扫码配置模型和唤醒词。", false);
+                speakAndContinue("已为您打开小咔AI配置页，可以用手机扫码配置模型和唤醒词。", false, false, turnId);
                 break;
 
             case ENTER_CONTINUOUS_CHAT:
@@ -303,13 +329,16 @@ public final class AiBrainHub {
                 sAiActiveForTurn = true;
                 sHoldingVrIdle = true;
                 LlmClient.clearHistory();
-                speakAndContinue("已进入智能连续对话模式，请说，想结束直接说退下。", true);
+                speakAndContinue("已进入智能连续对话模式，请说，想结束直接说退下。", true, false, turnId);
                 break;
 
             case EXIT_CONTINUOUS_CHAT:
                 sContinuousChatMode = false;
                 sAiActiveForTurn = false;
                 sHoldingVrIdle = false;
+                sPendingNluFinishMs = 0L;
+                sInternalNluDispatch = false;
+                sInternalNluActiveUntilMs = 0L;
                 LlmClient.clearHistory();
                 StreamTtsPlayer.stop();
                 StockBridge.showAiBubbleText("好的，有需要随时叫我。");
@@ -318,7 +347,7 @@ public final class AiBrainHub {
                 final Runnable doClose = new Runnable() {
                     @Override
                     public void run() {
-                        if (closeGuard.compareAndSet(false, true)) {
+                        if (closeGuard.compareAndSet(false, true) && turnId == sTurnSeq.get()) {
                             StockBridge.closeFlowWindow();
                         }
                     }
@@ -337,7 +366,7 @@ public final class AiBrainHub {
                 String macro = AiIntentArbiter.findMatchingMacro(clean);
                 if (macro != null) {
                     sAiActiveForTurn = true;
-                    executeSceneMacro(macro);
+                    executeSceneMacro(macro, turnId);
                 }
                 break;
 
@@ -345,14 +374,14 @@ public final class AiBrainHub {
                 if (cfg.isLlmReady() && StockBridge.isNetworkAvailable()) {
                     sAiActiveForTurn = true;
                     sHoldingVrIdle = true;
-                    launchLlmTurn(clean);
+                    launchLlmTurn(clean, turnId);
                 } else if (fromCloudAsr) {
-                    dispatchSequentialNluCommands(new String[]{clean});
+                    dispatchSequentialNluCommands(new String[]{clean}, turnId);
                 } else {
-                    List<String> offlineCmds = AiIntentArbiter.extractSequentialCommands(clean);
+                    List<String> offlineCmds = AiIntentArbiter.extractActionableCommands(clean);
                     if (offlineCmds.size() >= 2) {
                         Log.i(TAG, "LLM offline/unready, but compound car commands detected -> offline dispatch " + offlineCmds.size() + " cmds");
-                        dispatchSequentialNluCommands(offlineCmds.toArray(new String[0]));
+                        dispatchSequentialNluCommands(offlineCmds.toArray(new String[0]), turnId);
                     } else {
                         Log.i(TAG, "LLM not ready/offline, allowing stock NLU fallback");
                     }
@@ -363,7 +392,7 @@ public final class AiBrainHub {
             default:
                 if (fromCloudAsr) {
                     // Stock turn was held while Cloud ASR ran; now inject the corrected text into stock NLU!
-                    dispatchSequentialNluCommands(new String[]{clean});
+                    dispatchSequentialNluCommands(new String[]{clean}, turnId);
                 }
                 break;
         }
@@ -387,8 +416,8 @@ public final class AiBrainHub {
             Log.i(TAG, "Allowing wakeup greeting ReadTTS: display='" + display + "', read='" + read + "', type=" + ttsType);
             return false;
         }
-        if (sAiActiveForTurn) {
-            Log.i(TAG, "Suppressing stock ReadTTS (AI already owns turn): " + display);
+        if (sAiActiveForTurn || sInternalNluDispatch || System.currentTimeMillis() < sPendingNluFinishMs) {
+            Log.i(TAG, "Suppressing stock ReadTTS (AI/internal NLU owns turn): " + display);
             return true;
         }
         AiConfig cfg = AiConfig.get();
@@ -407,7 +436,7 @@ public final class AiBrainHub {
                     + "') -> escalating ASR '" + sLastFinalAsr + "' to LLM");
             sAiActiveForTurn = true;
             sHoldingVrIdle = true;
-            launchLlmTurn(sLastFinalAsr);
+            launchLlmTurn(sLastFinalAsr, sTurnSeq.incrementAndGet());
             return true;
         }
         return false;
@@ -461,8 +490,7 @@ public final class AiBrainHub {
         return false;
     }
 
-    private static void launchLlmTurn(final String userText) {
-        final int turnId = sTurnSeq.incrementAndGet();
+    private static void launchLlmTurn(final String userText, final int turnId) {
         final int seat = sLastMicPosition;
         StockBridge.stopStockTts();
         StockBridge.showAiBubbleText("思考中...");
@@ -491,17 +519,18 @@ public final class AiBrainHub {
                             toolCalls.addAll(embedded);
                         }
 
-                        // 2. Execute parsed tool calls
-                        String toolSummary = executeToolCalls(toolCalls);
+                        // 2. Execute parsed tool calls (batches all NLU commands into one sequential dispatch)
+                        String toolSummary = executeToolCalls(toolCalls, turnId);
 
-                        // 3. Fallback: If no car command tool call executed, check if user request contains compound car commands
+                        // 3. Fallback: If no tool call executed, extract concrete actionable car/media/navi commands
+                        // (covers BOTH compound multi-commands AND single car-control commands when LLM replies verbally without tool_calls)
                         if (TextUtils.isEmpty(toolSummary)) {
-                            List<String> fallbackCmds = AiIntentArbiter.extractSequentialCommands(userText);
-                            if (fallbackCmds.size() >= 2) {
-                                Log.i(TAG, "LLM returned no tool call, fallback extractor found "
-                                        + fallbackCmds.size() + " commands -> executing sequentially!");
-                                String[] cmds = fallbackCmds.toArray(new String[0]);
-                                dispatchSequentialNluCommands(cmds);
+                            List<String> actionableCmds = AiIntentArbiter.extractActionableCommands(userText);
+                            if (!actionableCmds.isEmpty()) {
+                                Log.i(TAG, "LLM returned no valid tool call, fallback extractor found "
+                                        + actionableCmds.size() + " actionable command(s) -> dispatching!");
+                                String[] cmds = actionableCmds.toArray(new String[0]);
+                                dispatchSequentialNluCommands(cmds, turnId);
                                 StringBuilder joined = new StringBuilder();
                                 for (String c : cmds) {
                                     if (joined.length() > 0) joined.append("、");
@@ -514,17 +543,21 @@ public final class AiBrainHub {
                         // 4. Sanitize and resolve spoken response
                         String cleanReply = sanitizeLlmReply(finalReply);
                         String spoken;
-                        if (!TextUtils.isEmpty(toolSummary)) {
+                        boolean executedAction = !TextUtils.isEmpty(toolSummary);
+                        if (executedAction) {
                             if (TextUtils.isEmpty(cleanReply) || isRefusalOrStrayReply(cleanReply)) {
                                 spoken = toolSummary;
                             } else {
                                 spoken = cleanReply;
                             }
+                        } else if (!TextUtils.isEmpty(cleanReply)) {
+                            spoken = cleanReply;
                         } else {
-                            spoken = !TextUtils.isEmpty(cleanReply) ? cleanReply : "已为您处理完成。";
+                            // Never falsely claim "已为您处理完成" when neither tool nor text succeeded
+                            spoken = "抱歉，刚刚没有成功执行指令，请再说一次。";
                         }
                         boolean shouldContinue = sContinuousChatMode;
-                        speakAndContinue(spoken, shouldContinue);
+                        speakAndContinue(spoken, shouldContinue, executedAction, turnId);
                     }
 
                     @Override
@@ -538,7 +571,9 @@ public final class AiBrainHub {
                         StreamTtsPlayer.speak(msg, new Runnable() {
                             @Override
                             public void run() {
-                                StockBridge.closeFlowWindow();
+                                if (turnId == sTurnSeq.get()) {
+                                    StockBridge.closeFlowWindow();
+                                }
                             }
                         });
                     }
@@ -602,9 +637,16 @@ public final class AiBrainHub {
         } catch (Throwable ignored) {}
     }
 
-    private static String executeToolCalls(List<LlmClient.ToolCall> calls) {
+    private static String safeOptString(JSONObject obj, String key) {
+        if (obj == null || !obj.has(key) || obj.isNull(key)) return "";
+        String val = obj.optString(key, "");
+        return "null".equals(val) ? "" : val;
+    }
+
+    private static String executeToolCalls(List<LlmClient.ToolCall> calls, int turnId) {
         if (calls == null || calls.isEmpty()) return "";
         StringBuilder summary = new StringBuilder();
+        List<String> batchedNluCmds = new ArrayList<>();
         for (LlmClient.ToolCall tc : calls) {
             if (tc == null || TextUtils.isEmpty(tc.name)) continue;
             try {
@@ -626,8 +668,9 @@ public final class AiBrainHub {
                     List<String> cmdList = new ArrayList<>();
                     if (directArr != null) {
                         for (int i = 0; i < directArr.length(); i++) {
+                            if (directArr.isNull(i)) continue;
                             String c = directArr.optString(i, "").trim();
-                            if (!TextUtils.isEmpty(c)) cmdList.add(c);
+                            if (!TextUtils.isEmpty(c) && !"null".equals(c)) cmdList.add(c);
                         }
                     } else {
                         JSONArray arr = args.optJSONArray("commands");
@@ -635,12 +678,14 @@ public final class AiBrainHub {
                         if (arr == null) arr = args.optJSONArray("cmds");
                         if (arr != null) {
                             for (int i = 0; i < arr.length(); i++) {
+                                if (arr.isNull(i)) continue;
                                 String c = arr.optString(i, "").trim();
-                                if (!TextUtils.isEmpty(c)) cmdList.add(c);
+                                if (!TextUtils.isEmpty(c) && !"null".equals(c)) cmdList.add(c);
                             }
                         } else {
-                            String single = args.optString("commands",
-                                    args.optString("command", args.optString("action", "")));
+                            String single = safeOptString(args, "commands");
+                            if (TextUtils.isEmpty(single)) single = safeOptString(args, "command");
+                            if (TextUtils.isEmpty(single)) single = safeOptString(args, "action");
                             if (!TextUtils.isEmpty(single)) {
                                 List<String> extracted = AiIntentArbiter.extractSequentialCommands(single);
                                 if (!extracted.isEmpty()) {
@@ -653,12 +698,13 @@ public final class AiBrainHub {
                     }
 
                     if (!cmdList.isEmpty()) {
-                        String[] cmds = cmdList.toArray(new String[0]);
-                        dispatchSequentialNluCommands(cmds);
+                        batchedNluCmds.addAll(cmdList);
                         StringBuilder joined = new StringBuilder();
-                        for (String c : cmds) {
+                        for (String c : cmdList) {
+                            String cl = AiIntentArbiter.cleanCommand(c);
+                            if (TextUtils.isEmpty(cl)) continue;
                             if (joined.length() > 0) joined.append("、");
-                            joined.append(AiIntentArbiter.cleanCommand(c));
+                            joined.append(cl);
                         }
                         if (joined.length() > 0) {
                             summary.append("好的，已为您执行：").append(joined).append("。");
@@ -667,22 +713,28 @@ public final class AiBrainHub {
                         }
                     }
                 } else if ("amap_navigate".equals(tc.name)) {
-                    String poi = args.optString("poi", args.optString("poi_name", ""));
+                    String poi = safeOptString(args, "poi");
+                    if (TextUtils.isEmpty(poi)) poi = safeOptString(args, "poi_name");
                     if (!TextUtils.isEmpty(poi)) {
                         StockBridge.sendAmapNavigate(poi, 0.0, 0.0);
                         summary.append("正在为您导航到").append(poi).append("。");
                     }
                 } else if ("run_scene_macro".equals(tc.name)) {
-                    String scene = args.optString("scene_name", "");
+                    String scene = safeOptString(args, "scene_name");
                     String[] cmds = AiConfig.get().sceneMacros.get(scene);
                     if (cmds != null && cmds.length > 0) {
-                        dispatchSequentialNluCommands(cmds);
+                        for (String c : cmds) {
+                            if (!TextUtils.isEmpty(c)) batchedNluCmds.add(c);
+                        }
                         summary.append("已为您开启").append(scene).append("。");
                     }
                 }
             } catch (Throwable t) {
                 Log.w(TAG, "Tool execution failed for " + tc.name + ": " + t.getMessage());
             }
+        }
+        if (!batchedNluCmds.isEmpty()) {
+            dispatchSequentialNluCommands(batchedNluCmds.toArray(new String[0]), turnId);
         }
         return summary.toString();
     }
@@ -703,31 +755,43 @@ public final class AiBrainHub {
         return s;
     }
 
-    private static void executeSceneMacro(String macroName) {
+    private static void executeSceneMacro(String macroName, int turnId) {
         String[] cmds = AiConfig.get().sceneMacros.get(macroName);
         if (cmds == null || cmds.length == 0) return;
         sHoldingVrIdle = true;
-        dispatchSequentialNluCommands(cmds);
-        speakAndContinue("已为您开启" + macroName + "。", false);
+        dispatchSequentialNluCommands(cmds, turnId);
+        speakAndContinue("已为您开启" + macroName + "。", false, true, turnId);
     }
 
-    private static void dispatchSequentialNluCommands(final String[] cmds) {
+    private static void dispatchSequentialNluCommands(final String[] cmds, final int turnId) {
         if (cmds == null || cmds.length == 0) return;
-        long totalDurationMs = (cmds.length * 850L) + 8000L;
-        sInternalNluActiveUntilMs = System.currentTimeMillis() + totalDurationMs;
-        sInternalNluDispatch = true;
-        Log.i(TAG, "Starting sequential NLU dispatch for " + cmds.length + " commands, active window " + totalDurationMs + "ms");
-
-        for (int i = 0; i < cmds.length; i++) {
-            final String rawCmd = cmds[i];
+        List<String> cleaned = new ArrayList<>();
+        for (String rawCmd : cmds) {
             if (TextUtils.isEmpty(rawCmd)) continue;
-            final String cmd = AiIntentArbiter.cleanCommand(rawCmd);
-            if (TextUtils.isEmpty(cmd)) continue;
+            String c = AiIntentArbiter.cleanCommand(rawCmd);
+            if (!TextUtils.isEmpty(c)) cleaned.add(c);
+        }
+        if (cleaned.isEmpty()) return;
 
-            final boolean isLast = (i == cmds.length - 1);
+        long now = System.currentTimeMillis();
+        long dispatchSpanMs = (cleaned.size() - 1) * 850L;
+        long totalDurationMs = (cleaned.size() * 850L) + 8000L;
+        sInternalNluActiveUntilMs = Math.max(sInternalNluActiveUntilMs, now + totalDurationMs);
+        sPendingNluFinishMs = Math.max(sPendingNluFinishMs, now + dispatchSpanMs + 2500L);
+        sInternalNluDispatch = true;
+        Log.i(TAG, "Starting sequential NLU dispatch for " + cleaned.size()
+                + " command(s), active window " + totalDurationMs + "ms, finishGuard=" + (dispatchSpanMs + 2500L) + "ms, turn=" + turnId);
+
+        for (int i = 0; i < cleaned.size(); i++) {
+            final String cmd = cleaned.get(i);
+            final boolean isLast = (i == cleaned.size() - 1);
             MAIN.postDelayed(new Runnable() {
                 @Override
                 public void run() {
+                    if (turnId != sTurnSeq.get()) {
+                        Log.i(TAG, "Skipping stale sequential command [" + cmd + "] from turn=" + turnId);
+                        return;
+                    }
                     Log.i(TAG, "Dispatching sequential command [" + cmd + "]");
                     if (!StockBridge.handleMediaCommand(cmd, false)) {
                         StockBridge.sendTextToNlu(cmd);
@@ -736,8 +800,10 @@ public final class AiBrainHub {
                         MAIN.postDelayed(new Runnable() {
                             @Override
                             public void run() {
-                                sInternalNluDispatch = false;
-                                Log.i(TAG, "Sequential NLU dispatch completed");
+                                if (turnId == sTurnSeq.get()) {
+                                    sInternalNluDispatch = false;
+                                    Log.i(TAG, "Sequential NLU dispatch completed");
+                                }
                             }
                         }, 2500L);
                     }
@@ -746,7 +812,8 @@ public final class AiBrainHub {
         }
     }
 
-    private static void speakAndContinue(final String text, final boolean continueListening) {
+    private static void speakAndContinue(
+            final String text, final boolean continueListening, final boolean preserveNluSession, final int myTurn) {
         StockBridge.showAiBubbleText(text);
         final java.util.concurrent.atomic.AtomicBoolean finished =
                 new java.util.concurrent.atomic.AtomicBoolean(false);
@@ -754,32 +821,46 @@ public final class AiBrainHub {
             @Override
             public void run() {
                 if (!finished.compareAndSet(false, true)) return;
-                sAiActiveForTurn = false;
+                if (myTurn != sTurnSeq.get()) return;
                 if (continueListening && AiConfig.get().continuousDialogSec > 0) {
+                    long waitNluMs = Math.max(300L, sPendingNluFinishMs - System.currentTimeMillis());
                     MAIN.postDelayed(new Runnable() {
                         @Override
                         public void run() {
+                            if (myTurn != sTurnSeq.get()) return;
+                            sAiActiveForTurn = false;
                             sHoldingVrIdle = false;
                             StockBridge.startListening();
                         }
-                    }, 300L);
+                    }, waitNluMs);
                 } else {
-                    sHoldingVrIdle = false;
+                    long remainNluMs = sPendingNluFinishMs - System.currentTimeMillis();
+                    long closeDelayMs = Math.max(800L, remainNluMs);
                     MAIN.postDelayed(new Runnable() {
                         @Override
                         public void run() {
-                            if (!sAiActiveForTurn && !sHoldingVrIdle) {
+                            if (myTurn != sTurnSeq.get()) return;
+                            boolean keepNlu = preserveNluSession || sInternalNluDispatch;
+                            sAiActiveForTurn = false;
+                            sHoldingVrIdle = false;
+                            if (keepNlu) {
+                                // Only dismiss the floating UI without calling sendAbortVrMsg / abortVrEngine,
+                                // so stock NLU commands dispatched in this turn are never cancelled mid-flight.
+                                StockBridge.dismissFlowWindowOnly();
+                            } else {
                                 StockBridge.closeFlowWindow();
                             }
                         }
-                    }, 800L);
+                    }, closeDelayMs);
                 }
             }
         };
 
-        // Fail-safe for non-continuous dialogs: if TTS never completes, close window after 4s
+        // Fail-safe for non-continuous dialogs: wait for both estimated TTS duration and sequential NLU dispatch
         if (!continueListening) {
-            MAIN.postDelayed(onTtsFinished, 4000L);
+            long estTtsMs = Math.max(4000L, (text == null ? 0 : text.length()) * 260L + 2000L);
+            long minWaitMs = Math.max(estTtsMs, (sPendingNluFinishMs - System.currentTimeMillis()) + 1500L);
+            MAIN.postDelayed(onTtsFinished, minWaitMs);
         }
 
         StreamTtsPlayer.speak(text, onTtsFinished);
@@ -862,7 +943,7 @@ public final class AiBrainHub {
                                     public void run() {
                                         Log.i(TAG, "ASR_TEST result='" + transcript + "' fromCloud=" + fromCloud);
                                         if (!TextUtils.isEmpty(transcript)) {
-                                            handleResolvedAsr(transcript, fromCloud);
+                                            handleResolvedAsr(transcript, fromCloud, sTurnSeq.incrementAndGet());
                                         }
                                     }
                                 });

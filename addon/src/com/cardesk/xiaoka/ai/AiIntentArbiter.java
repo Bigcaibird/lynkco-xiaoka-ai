@@ -78,8 +78,82 @@ public final class AiIntentArbiter {
             "(打开|关闭|开启|关上|升起|降下|调高|调低|增大|减小|播放|暂停|停止|搜索|搜一下|导航到|去)");
 
     private static final String[] DOMAIN_KEYWORDS = {
-            "空调", "车窗", "天窗", "座椅", "音乐", "歌", "外循环", "内循环", "除霜", "雨刮", "导航", "温度", "风量", "后视镜"
+            "空调", "车窗", "天窗", "遮阳帘", "座椅", "加热", "通风", "音乐", "歌",
+            "外循环", "内循环", "除霜", "除雾", "雨刮", "导航", "温度", "风量", "风速",
+            "后视镜", "氛围灯", "音量", "静音", "后备箱", "尾门", "方向盘", "屏幕", "亮度", "大灯", "阅读灯", "香氛"
     };
+
+    private static final Pattern WHOLE_SENTENCE_QUESTION_PATTERN = Pattern.compile(
+            ".*(?:为什么|怎么回事|啥意思|什么意思|什么是|会不会|要不要|需不需要|能不能|可以吗|有没有|是不是|"
+            + "多久|多少钱|几[个度点时天年次]|哪[里儿个位些]|介绍一下|科普|原理|区别|对比|好不好|怎么样|"
+            + "建议|攻略|规划|推荐|查一下|讲个|讲一个|笑话|故事|天气|怎么操作|怎么用|怎么开|怎么关|"
+            + "[吗么？\\?]$).*");
+
+    private static final Pattern QUESTION_EXCLUSION_PATTERN = Pattern.compile(
+            ".*(?:为什么|怎么回事|啥意思|什么意思|什么是|会不会|要不要|需不需要|能不能|可以吗|有没有|是不是|"
+            + "多久|多少钱|介绍一下|科普|原理|区别|对比|好不好|怎么样|建议|攻略|规划|推荐|查一下|"
+            + "讲个|讲一个|笑话|故事|天气|怎么操作|怎么用|怎么开|怎么关|[吗么？\\?]).*");
+
+    private static final Pattern ACTIONABLE_VERB_PATTERN = Pattern.compile(
+            "(?:(?:^|[把再帮请顺])(?:开|关)|打开|开启|关闭|关上|关掉|升起|降下|开到|关到|调高|调低|升高|降低|调暖|调凉|"
+            + "调到|调至|设为|设到|增大|减小|加大|调大|调小|大一点|小一点|高一点|低一点|切换|静音|取消静音|"
+            + "播放|暂停|停止|下一首|上一首|切歌|收藏|取消收藏|导航|回家|去公司)");
+
+    private static final Pattern NAVI_ACTION_PATTERN = Pattern.compile(
+            "^(?:导航到|导航去|带我去|帮我导航|我要去|回家|去公司|退出导航|结束导航|关闭导航).*");
+
+    private static final Pattern COMFORT_ACTION_PATTERN = Pattern.compile(
+            "^(?:我|车里|车内|里面)?(?:觉得|感觉)?(?:有点冷|好冷|太冷|有点热|好热|太热|太闷|好闷|透透气|脚冷|吹脸)[啊吧呢啦哦。！!]*$");
+
+    /**
+     * Determine whether a single cleaned utterance is a concrete actionable car/media/navigation command
+     * (and NOT a general QA/chit-chat query). Used for client-side fallback when LLM omits tool calls.
+     */
+    public static boolean isLikelyActionableCarCommand(String text) {
+        String clean = cleanCommand(text);
+        if (TextUtils.isEmpty(clean) || clean.length() < 2) {
+            return false;
+        }
+        if (QUESTION_EXCLUSION_PATTERN.matcher(clean).matches()) {
+            return false;
+        }
+        if (isMediaCommand(clean)) {
+            return true;
+        }
+        if (NAVI_ACTION_PATTERN.matcher(clean).matches() && clean.length() <= 24) {
+            return true;
+        }
+        if (COMFORT_ACTION_PATTERN.matcher(clean).matches()) {
+            return true;
+        }
+        if (ACTIONABLE_VERB_PATTERN.matcher(clean).find()) {
+            for (String kw : DOMAIN_KEYWORDS) {
+                if (clean.contains(kw)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Filter extracted sequential commands down to only concrete actionable car/media/navigation commands. */
+    public static List<String> extractActionableCommands(String text) {
+        List<String> actionable = new ArrayList<>();
+        if (TextUtils.isEmpty(text)) {
+            return actionable;
+        }
+        String whole = text.trim();
+        if (WHOLE_SENTENCE_QUESTION_PATTERN.matcher(whole).matches()) {
+            return actionable;
+        }
+        List<String> all = extractSequentialCommands(whole);
+        for (String cmd : all) {
+            if (isLikelyActionableCarCommand(cmd)) {
+                actionable.add(cmd);
+            }
+        }
+        return actionable;
+    }
 
     /** Strip conversational fluff from leading/trailing edge of command. */
     public static String cleanCommand(String s) {
