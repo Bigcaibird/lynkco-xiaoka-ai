@@ -492,7 +492,7 @@ public final class StockBridge {
     public static boolean isActionableStockDomain(Object vrMsg) {
         if (vrMsg == null) return false;
         String[] methods = {
-            "hasAcV2", "hasVehicleV2", "hasCar", "hasNavi", "hasMedia",
+            "hasAc", "hasAcV2", "hasVehicle", "hasVehicleV2", "hasCar", "hasNavi", "hasMedia",
             "hasPhone", "hasTuner", "hasNetradio", "hasSetting", "hasSmarthome",
             "hasReminder", "hasAgenda", "hasPageOpt", "hasGames"
         };
@@ -797,6 +797,231 @@ public final class StockBridge {
         } catch (Throwable t) {
             Log.w(TAG, "callMediaCenterPlayCtrlCollect failed: " + t.getMessage());
             return false;
+        }
+    }
+
+    /**
+     * Direct local hardware AC temperature control via 820A stock BaseACV2Control (0ms, zero cloud NLU timeout).
+     * Returns true ONLY when the hardware API actually accepted the temperature write; returns false on E03
+     * or when car status / HVAC API is unavailable so caller can cleanly fallback to stock NLU.
+     */
+    public static boolean handleAcTempCommand(
+            String text, int micPosition, boolean speakFeedback, final Runnable onComplete) {
+        if (TextUtils.isEmpty(text) || sIsE03) {
+            return false;
+        }
+        String clean = AiIntentArbiter.cleanCommand(text);
+        if (!AiIntentArbiter.isAcTempCommand(clean)) {
+            return false;
+        }
+
+        // Parse zone: 0 = sync/all, 1 = left(driver), 2 = right(copilot)
+        int zone = 0;
+        String zoneLabel = "";
+        if (clean.contains("主驾") || clean.contains("驾驶位") || clean.contains("左边") || clean.contains("左侧")) {
+            zone = 1;
+            zoneLabel = "主驾";
+        } else if (clean.contains("副驾") || clean.contains("右边") || clean.contains("右侧")) {
+            zone = 2;
+            zoneLabel = "副驾";
+        } else if (clean.contains("我这边") || clean.contains("这边")) {
+            zone = (micPosition == 2) ? 2 : 1;
+            zoneLabel = (zone == 2) ? "副驾" : "主驾";
+        }
+
+        // Parse intent mode: absolute, relative (+delta / -delta), or extreme (min / max)
+        boolean isExtremeMin = clean.contains("最低") || clean.contains("最冷");
+        boolean isExtremeMax = clean.contains("最高") || clean.contains("最热");
+        Float absTemp = null;
+        Float relDelta = null;
+
+        if (!isExtremeMin && !isExtremeMax) {
+            Matcher absM = Pattern.compile("([123][0-9](?:\\.[05])?|(?:十[五六七八九]|[一二三][十]?[一二三四五六七八九]?)(?:点[五5])?)\\s*度").matcher(clean);
+            boolean isRelVerb = clean.contains("调高") || clean.contains("升高") || clean.contains("加高")
+                    || clean.contains("提高") || clean.contains("调暖") || clean.contains("暖和") || clean.contains("调热")
+                    || clean.contains("调低") || clean.contains("降低") || clean.contains("调冷")
+                    || clean.contains("调凉") || clean.contains("凉快")
+                    || Pattern.compile("(?:再|往)?(?:升|高|降|低)(?:一点|一些|一格|一下|点|[零一两二三四五半0-9]+(?:\\.[05]|点[五5])?度)").matcher(clean).find();
+            if (!isRelVerb && absM.find()) {
+                absTemp = parseChineseOrArabicNumber(absM.group(1));
+            } else if (isRelVerb) {
+                boolean isUp = clean.contains("调高") || clean.contains("升高") || clean.contains("加高")
+                        || clean.contains("提高") || clean.contains("调暖") || clean.contains("暖和")
+                        || clean.contains("调热") || Pattern.compile("(?:再|往)?(?:升|高)").matcher(clean).find();
+                float mag = 2.0f;
+                Matcher deltaM = Pattern.compile("([零一两二三四五半0-9]+(?:\\.[05]|点[五5])?)\\s*度").matcher(clean);
+                if (deltaM.find()) {
+                    Float parsed = parseChineseOrArabicNumber(deltaM.group(1));
+                    if (parsed != null && parsed > 0f && parsed <= 10.0f) {
+                        mag = parsed;
+                    }
+                } else if (clean.contains("一格")) {
+                    mag = 0.5f;
+                }
+                relDelta = isUp ? mag : -mag;
+            }
+        }
+
+        if (!isExtremeMin && !isExtremeMax && absTemp == null && relDelta == null) {
+            return false;
+        }
+
+        try {
+            Context ctx = sAppContext;
+            if (ctx == null) return false;
+            Class<?> ctrlCls = Class.forName("com.ecarx.xiaoka.domain.ac.manager.BaseACV2Control");
+            Object ctrl = ctrlCls.getMethod("getInstance", Context.class).invoke(null, ctx);
+            if (ctrl == null) return false;
+
+            boolean supportDual = Boolean.TRUE.equals(ctrlCls.getMethod("isSupportDual").invoke(ctrl));
+            float minT = invokeFloat(ctrlCls, ctrl, zone == 2 ? "getRightTemperatureMin" : "getLeftTemperatureMin", 15.5f);
+            float maxT = invokeFloat(ctrlCls, ctrl, zone == 2 ? "getRightTemperatureMax" : "getLeftTemperatureMax", 28.5f);
+            if (minT < 10.0f || minT > 22.0f) minT = 15.5f;
+            if (maxT < 24.0f || maxT > 35.0f) maxT = 28.5f;
+            float step = invokeFloat(ctrlCls, ctrl, "getTemperatureAdjustStepping", 0.5f);
+            if (step <= 0.0f || step > 2.0f) step = 0.5f;
+
+            float target;
+            if (isExtremeMin) {
+                target = minT;
+            } else if (isExtremeMax) {
+                target = maxT;
+            } else if (absTemp != null) {
+                target = absTemp;
+            } else {
+                float cur = invokeFloat(ctrlCls, ctrl, zone == 2 ? "getRightAreaTemperature" : "getLeftAreaTemperature", 23.0f);
+                if (cur < 10.0f || cur > 35.0f) cur = 23.0f;
+                target = cur + relDelta;
+            }
+
+            if (target < minT) target = minT;
+            if (target > maxT) target = maxT;
+            target = Math.round(target / step) * step;
+
+            // Ensure HVAC is turned on before applying temperature if currently off
+            try {
+                boolean hvacOn = Boolean.TRUE.equals(ctrlCls.getMethod("isHvacOn").invoke(ctrl));
+                if (!hvacOn) {
+                    ctrlCls.getMethod("openHvac").invoke(ctrl);
+                }
+            } catch (Throwable ignored) {}
+
+            boolean ok;
+            if (!supportDual || zone == 0) {
+                ok = Boolean.TRUE.equals(ctrlCls.getMethod("setTemp", float.class).invoke(ctrl, target));
+            } else if (zone == 1) {
+                ok = Boolean.TRUE.equals(ctrlCls.getMethod("setLeftTemp", float.class).invoke(ctrl, target));
+            } else {
+                ok = Boolean.TRUE.equals(ctrlCls.getMethod("setRightTemp", float.class).invoke(ctrl, target));
+            }
+
+            Log.i(TAG, "handleAcTempCommand text='" + clean + "' zone=" + zone
+                    + " target=" + target + " range=[" + minT + "," + maxT + "] ok=" + ok);
+            if (!ok) {
+                return false;
+            }
+
+            if (speakFeedback) {
+                String tempStr = (target == (int) target)
+                        ? String.valueOf((int) target)
+                        : String.format(Locale.US, "%.1f", target);
+                final String fb = "好的，已将" + zoneLabel + "空调温度调至" + tempStr + "度。";
+                showAiBubbleText(fb);
+                StreamTtsPlayer.speak(fb, new Runnable() {
+                    @Override
+                    public void run() {
+                        if (onComplete != null) {
+                            MAIN.post(onComplete);
+                        } else {
+                            MAIN.postDelayed(new Runnable() {
+                                @Override
+                                public void run() {
+                                    dismissFlowWindowOnly();
+                                }
+                            }, 500L);
+                        }
+                    }
+                });
+            } else if (onComplete != null) {
+                MAIN.post(onComplete);
+            }
+            return true;
+        } catch (Throwable t) {
+            Log.w(TAG, "handleAcTempCommand failed, falling back to NLU: " + t.getMessage());
+            return false;
+        }
+    }
+
+    private static float invokeFloat(Class<?> cls, Object obj, String method, float fallback) {
+        try {
+            Object v = cls.getMethod(method).invoke(obj);
+            if (v instanceof Number) {
+                return ((Number) v).floatValue();
+            }
+        } catch (Throwable ignored) {}
+        return fallback;
+    }
+
+    private static Float parseChineseOrArabicNumber(String raw) {
+        if (TextUtils.isEmpty(raw)) return null;
+        String s = raw.trim();
+        if ("半".equals(s)) return 0.5f;
+        try {
+            return Float.parseFloat(s);
+        } catch (Throwable ignored) {}
+
+        float frac = 0.0f;
+        int dotIdx = s.indexOf('点');
+        String intPart = s;
+        if (dotIdx >= 0) {
+            intPart = s.substring(0, dotIdx);
+            String dec = s.substring(dotIdx + 1);
+            if ("五".equals(dec) || "5".equals(dec)) {
+                frac = 0.5f;
+            }
+        }
+        int val = 0;
+        if (intPart.isEmpty()) {
+            return frac > 0f ? frac : null;
+        }
+        if ("两".equals(intPart)) {
+            return 2.0f + frac;
+        }
+        int tenIdx = intPart.indexOf('十');
+        if (tenIdx >= 0) {
+            String left = intPart.substring(0, tenIdx);
+            String right = intPart.substring(tenIdx + 1);
+            int tens = left.isEmpty() ? 1 : cnDigit(left);
+            int ones = right.isEmpty() ? 0 : cnDigit(right);
+            if (tens < 0 || ones < 0) return null;
+            val = tens * 10 + ones;
+        } else if (intPart.length() == 2) {
+            int d1 = cnDigit(intPart.substring(0, 1));
+            int d2 = cnDigit(intPart.substring(1, 2));
+            if (d1 < 0 || d2 < 0) return null;
+            val = d1 * 10 + d2;
+        } else {
+            int d = cnDigit(intPart);
+            if (d < 0) return null;
+            val = d;
+        }
+        return val + frac;
+    }
+
+    private static int cnDigit(String s) {
+        if (s == null || s.length() != 1) return -1;
+        switch (s.charAt(0)) {
+            case '零': case '0': return 0;
+            case '一': case '1': return 1;
+            case '二': case '两': case '2': return 2;
+            case '三': case '3': return 3;
+            case '四': case '4': return 4;
+            case '五': case '5': return 5;
+            case '六': case '6': return 6;
+            case '七': case '7': return 7;
+            case '八': case '8': return 8;
+            case '九': case '9': return 9;
+            default: return -1;
         }
     }
 }

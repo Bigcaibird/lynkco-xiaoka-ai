@@ -26,6 +26,10 @@ public final class LlmClient {
     private static final String TAG = "XiaokaAI.LLM";
     private static final int MAX_HISTORY_MESSAGES = 12; // 6 turns
 
+    public interface CancelCheck {
+        boolean isCancelled();
+    }
+
     public interface Callback {
         void onPartialText(String fullSoFar);
         void onComplete(String finalReply, List<ToolCall> toolCalls);
@@ -59,6 +63,10 @@ public final class LlmClient {
     }
 
     public static void chatStream(String userText, int micPosition, Callback cb) {
+        chatStream(userText, micPosition, null, cb);
+    }
+
+    public static void chatStream(String userText, int micPosition, CancelCheck cancelCheck, Callback cb) {
         AiConfig cfg = AiConfig.get();
         if (!cfg.isLlmReady()) {
             cb.onError("LLM未配置api_key");
@@ -69,105 +77,150 @@ public final class LlmClient {
             return;
         }
 
-        HttpURLConnection conn = null;
+        JSONObject req;
         try {
-            JSONObject req = buildRequestBody(cfg, userText, micPosition);
-            conn = (HttpURLConnection) new URL(cfg.apiBaseUrl).openConnection();
-            conn.setRequestMethod("POST");
-            conn.setConnectTimeout(cfg.connectTimeoutMs);
-            conn.setReadTimeout(cfg.readTimeoutMs);
-            conn.setDoOutput(true);
-            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
-            conn.setRequestProperty("Accept", "text/event-stream");
-            conn.setRequestProperty("Authorization", "Bearer " + cfg.apiKey);
+            req = buildRequestBody(cfg, userText, micPosition);
+        } catch (Throwable t) {
+            Log.e(TAG, "buildRequestBody failed", t);
+            cb.onError(t.getClass().getSimpleName() + ": " + t.getMessage());
+            return;
+        }
 
-            byte[] payload = req.toString().getBytes(StandardCharsets.UTF_8);
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write(payload);
-            }
-
-            int code = conn.getResponseCode();
-            if (code < 200 || code >= 300) {
-                String errBody = readStreamQuietly(conn.getErrorStream());
-                Log.w(TAG, "LLM HTTP " + code + ": " + errBody);
-                cb.onError("HTTP " + code);
+        final int maxAttempts = 2;
+        for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+            if (cancelCheck != null && cancelCheck.isCancelled()) {
+                Log.i(TAG, "chatStream aborted before attempt " + attempt + " (turn superseded)");
                 return;
             }
-
+            long attemptStartMs = System.currentTimeMillis();
+            HttpURLConnection conn = null;
             StringBuilder replyBuf = new StringBuilder();
             StringBuilder rawNonSseBuf = new StringBuilder();
             Map<Integer, ToolCall> toolMap = new HashMap<>();
-            long lastUiPush = 0L;
-            boolean sawSseData = false;
+            try {
+                conn = (HttpURLConnection) new URL(cfg.apiBaseUrl).openConnection();
+                conn.setRequestMethod("POST");
+                conn.setConnectTimeout(Math.max(cfg.connectTimeoutMs, 6000));
+                conn.setReadTimeout(Math.max(cfg.readTimeoutMs, 20000));
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+                conn.setRequestProperty("Accept", "text/event-stream");
+                conn.setRequestProperty("Authorization", "Bearer " + cfg.apiKey);
 
-            try (BufferedReader br = new BufferedReader(
-                    new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = br.readLine()) != null) {
-                    if (line.isEmpty()) {
+                byte[] payload = req.toString().getBytes(StandardCharsets.UTF_8);
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(payload);
+                }
+
+                int code = conn.getResponseCode();
+                if (code < 200 || code >= 300) {
+                    String errBody = readStreamQuietly(conn.getErrorStream());
+                    Log.w(TAG, "LLM HTTP " + code + " (attempt " + attempt + "): " + errBody);
+                    long elapsedMs = System.currentTimeMillis() - attemptStartMs;
+                    if (attempt < maxAttempts && elapsedMs < 12000L
+                            && (code == 408 || code == 429 || code >= 500)
+                            && (cancelCheck == null || !cancelCheck.isCancelled())) {
+                        try { Thread.sleep(350L); } catch (InterruptedException ignored) {}
                         continue;
                     }
-                    if (!line.startsWith("data:")) {
-                        if (!sawSseData) {
-                            rawNonSseBuf.append(line);
+                    cb.onError("HTTP " + code);
+                    return;
+                }
+
+                long lastUiPush = 0L;
+                boolean sawSseData = false;
+
+                try (BufferedReader br = new BufferedReader(
+                        new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = br.readLine()) != null) {
+                        if (cancelCheck != null && cancelCheck.isCancelled()) {
+                            Log.i(TAG, "chatStream aborted mid-stream (turn superseded)");
+                            return;
                         }
-                        continue;
+                        if (line.isEmpty()) {
+                            continue;
+                        }
+                        if (!line.startsWith("data:")) {
+                            if (!sawSseData) {
+                                rawNonSseBuf.append(line);
+                            }
+                            continue;
+                        }
+                        sawSseData = true;
+                        String data = line.substring(5).trim();
+                        if ("[DONE]".equals(data)) {
+                            break;
+                        }
+                        try {
+                            JSONObject chunk = new JSONObject(data);
+                            long now = System.currentTimeMillis();
+                            if (consumeChoiceChunk(chunk, replyBuf, toolMap, cb, now, lastUiPush)) {
+                                lastUiPush = now;
+                            }
+                        } catch (Throwable parseErr) {
+                            Log.d(TAG, "Skip SSE chunk: " + parseErr.getMessage());
+                        }
                     }
-                    sawSseData = true;
-                    String data = line.substring(5).trim();
-                    if ("[DONE]".equals(data)) {
-                        break;
-                    }
+                }
+
+                if (cancelCheck != null && cancelCheck.isCancelled()) {
+                    return;
+                }
+
+                // Fallback for proxies/gateways that return a single non-streaming JSON body despite stream=true
+                if (!sawSseData && rawNonSseBuf.length() > 0) {
                     try {
-                        JSONObject chunk = new JSONObject(data);
-                        long now = System.currentTimeMillis();
-                        if (consumeChoiceChunk(chunk, replyBuf, toolMap, cb, now, lastUiPush)) {
-                            lastUiPush = now;
-                        }
+                        JSONObject bodyObj = new JSONObject(rawNonSseBuf.toString().trim());
+                        consumeChoiceChunk(bodyObj, replyBuf, toolMap, cb, System.currentTimeMillis(), 0L);
                     } catch (Throwable parseErr) {
-                        Log.d(TAG, "Skip SSE chunk: " + parseErr.getMessage());
+                        Log.w(TAG, "Failed to parse non-SSE JSON body: " + parseErr.getMessage());
                     }
                 }
-            }
 
-            // Fallback for proxies/gateways that return a single non-streaming JSON body despite stream=true
-            if (!sawSseData && rawNonSseBuf.length() > 0) {
-                try {
-                    JSONObject bodyObj = new JSONObject(rawNonSseBuf.toString().trim());
-                    consumeChoiceChunk(bodyObj, replyBuf, toolMap, cb, System.currentTimeMillis(), 0L);
-                } catch (Throwable parseErr) {
-                    Log.w(TAG, "Failed to parse non-SSE JSON body: " + parseErr.getMessage());
+                String finalText = cleanForCar(replyBuf.toString());
+                List<ToolCall> calls = new ArrayList<>();
+                List<Integer> sortedIdx = new ArrayList<>(toolMap.keySet());
+                java.util.Collections.sort(sortedIdx);
+                for (Integer idx : sortedIdx) {
+                    ToolCall tc = toolMap.get(idx);
+                    if (tc != null && !TextUtils.isEmpty(tc.name)) {
+                        calls.add(tc);
+                    }
                 }
-            }
-
-            String finalText = cleanForCar(replyBuf.toString());
-            List<ToolCall> calls = new ArrayList<>();
-            List<Integer> sortedIdx = new ArrayList<>(toolMap.keySet());
-            java.util.Collections.sort(sortedIdx);
-            for (Integer idx : sortedIdx) {
-                ToolCall tc = toolMap.get(idx);
-                if (tc != null && !TextUtils.isEmpty(tc.name)) {
-                    calls.add(tc);
+                Log.i(TAG, "chatStream done (attempt " + attempt + "): replyLen=" + finalText.length()
+                        + " toolCalls=" + calls.size() + " sawSse=" + sawSseData);
+                for (ToolCall tc : calls) {
+                    Log.i(TAG, "  toolCall name=" + tc.name + " args=" + tc.argumentsJson);
                 }
-            }
-            Log.i(TAG, "chatStream done: replyLen=" + finalText.length()
-                    + " toolCalls=" + calls.size() + " sawSse=" + sawSseData);
-            for (ToolCall tc : calls) {
-                Log.i(TAG, "  toolCall name=" + tc.name + " args=" + tc.argumentsJson);
-            }
-            appendHistory("user", userText);
-            if (!TextUtils.isEmpty(finalText)) {
-                appendHistory("assistant", finalText);
-            } else if (!calls.isEmpty()) {
-                appendHistory("assistant", "[已调用工具执行车控指令]");
-            }
-            cb.onComplete(finalText, calls);
-        } catch (Throwable t) {
-            Log.e(TAG, "chatStream failed", t);
-            cb.onError(t.getClass().getSimpleName() + ": " + t.getMessage());
-        } finally {
-            if (conn != null) {
-                conn.disconnect();
+                appendHistory("user", userText);
+                if (!TextUtils.isEmpty(finalText)) {
+                    appendHistory("assistant", finalText);
+                } else if (!calls.isEmpty()) {
+                    appendHistory("assistant", "[已调用工具执行车控指令]");
+                }
+                cb.onComplete(finalText, calls);
+                return;
+            } catch (Throwable t) {
+                if (cancelCheck != null && cancelCheck.isCancelled()) {
+                    Log.i(TAG, "chatStream cancelled after error on attempt " + attempt);
+                    return;
+                }
+                boolean hasPartial = replyBuf.length() > 0 || !toolMap.isEmpty();
+                long elapsedMs = System.currentTimeMillis() - attemptStartMs;
+                Log.w(TAG, "chatStream attempt " + attempt + " failed (elapsed=" + elapsedMs
+                        + "ms, hasPartial=" + hasPartial + "): " + t.getClass().getSimpleName() + ": " + t.getMessage());
+                // Only retry fast failures (< 12s, e.g. connect/TLS/reset); never stack another 25s read timeout
+                if (attempt < maxAttempts && !hasPartial && elapsedMs < 12000L && StockBridge.isNetworkAvailable()) {
+                    try { Thread.sleep(350L); } catch (InterruptedException ignored) {}
+                    continue;
+                }
+                cb.onError(t.getClass().getSimpleName() + ": " + t.getMessage());
+                return;
+            } finally {
+                if (conn != null) {
+                    conn.disconnect();
+                }
             }
         }
     }

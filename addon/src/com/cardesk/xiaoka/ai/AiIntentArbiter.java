@@ -21,6 +21,7 @@ public final class AiIntentArbiter {
         EXIT_CONTINUOUS_CHAT,
         LOCAL_SCENE_MACRO,
         DIRECT_MEDIA_ACTION,
+        DIRECT_AC_TEMP_ACTION,
         EAGER_LLM,
         ALLOW_STOCK_WITH_FALLBACK
     }
@@ -105,6 +106,65 @@ public final class AiIntentArbiter {
     private static final Pattern COMFORT_ACTION_PATTERN = Pattern.compile(
             "^(?:我|车里|车内|里面)?(?:觉得|感觉)?(?:有点冷|好冷|太冷|有点热|好热|太热|太闷|好闷|透透气|脚冷|吹脸)[啊吧呢啦哦。！!]*$");
 
+    private static final Pattern AC_TEMP_NON_TEMP_EXCLUSION = Pattern.compile(
+            ".*(?:音量|声音|亮度|风量|风速|车窗|天窗|座椅|导航|音乐|歌曲|视频|电台|收音机|速度|车速|限速|里程|续航|电量|油量|气温|天气|湿度|角度).*");
+
+    private static final Pattern AC_TEMP_ABS_PATTERN = Pattern.compile(
+            "^(?:(?:主驾|副驾|驾驶位|左边|左侧|右边|右侧|全车|双区|前排|我这边|这边)?(?:的)?)?"
+            + "(?:(?:空调|温度|空调温度)(?:的)?(?:温度)?)?"
+            + "(?:调到|调至|设为|设到|设成|开到|定到|调成|调为|调|设)?\\s*"
+            + "([123][0-9](?:\\.[05])?|(?:十[五六七八九]|[一二三][十]?[一二三四五六七八九]?)(?:点[五5])?)\\s*度(?:吧|啊|哦|呢|啦)?$");
+
+    private static final Pattern AC_TEMP_REL_PATTERN = Pattern.compile(
+            "^(?:(?:主驾|副驾|驾驶位|左边|左侧|右边|右侧|全车|双区|前排|我这边|这边)?(?:的)?)?"
+            + "(?:空调|温度|空调温度)?(?:的)?(?:温度)?"
+            + "(?:再|往)?(?:调高|升高|加高|提高|升|高|调暖|暖和|调热|调低|降低|降|低|调冷|调凉|凉快)"
+            + "(?:一点|一些|一格|一下|点|[零一两二三四五半0-9]+(?:\\.[05]|点[五5])?度)?(?:吧|啊|哦|呢|啦)?$");
+
+    private static final Pattern AC_TEMP_REL_PREFIX_PATTERN = Pattern.compile(
+            "^(?:(?:主驾|副驾|驾驶位|左边|左侧|右边|右侧|全车|双区|前排|我这边|这边)?(?:的)?)?"
+            + "(?:再)?(?:调高|升高|加高|提高|调暖|调热|调低|降低|调冷|调凉)"
+            + "(?:一点|一些|一格|一下|[零一两二三四五半0-9]+(?:\\.[05]|点[五5])?度)?(?:的)?(?:空调)?温度(?:吧|啊|哦|呢|啦)?$");
+
+    private static final Pattern AC_TEMP_EXTREME_PATTERN = Pattern.compile(
+            "^(?:(?:主驾|副驾|驾驶位|左边|左侧|右边|右侧|全车|双区|前排)?(?:的)?)?"
+            + "(?:空调|温度|空调温度)(?:的)?(?:温度)?"
+            + "(?:调到|调至|设为|设到|开到|调成)?(?:最低|最冷|最高|最热)(?:温度|度)?$");
+
+    /**
+     * Detect whether a single cleaned utterance is a concrete AC temperature adjustment command
+     * (e.g. "空调调到24度", "把主驾温度调高两度", "温度低一点", "副驾22.5度", "空调调到最低").
+     */
+    public static boolean isAcTempCommand(String text) {
+        if (TextUtils.isEmpty(text)) return false;
+        String whole = text.trim();
+        if (WHOLE_SENTENCE_QUESTION_PATTERN.matcher(whole).matches()) return false;
+        if (MULTI_INTENT_CONNECTORS.matcher(whole).matches()) return false;
+        if (whole.contains("，") || whole.contains(",") || whole.contains("、")) return false;
+        String clean = cleanCommand(whole);
+        if (TextUtils.isEmpty(clean) || clean.length() < 3 || clean.length() > 22) return false;
+        if (QUESTION_EXCLUSION_PATTERN.matcher(clean).matches()) return false;
+        if (AC_TEMP_NON_TEMP_EXCLUSION.matcher(clean).matches()) return false;
+
+        if (AC_TEMP_EXTREME_PATTERN.matcher(clean).matches()) {
+            return true;
+        }
+        if (AC_TEMP_ABS_PATTERN.matcher(clean).matches()) {
+            // Require AC/temp/zone context or explicit "调到/设为/开到" verb so bare "25度" doesn't misfire
+            return clean.contains("空调") || clean.contains("温度")
+                    || clean.contains("主驾") || clean.contains("副驾")
+                    || clean.contains("调") || clean.contains("设") || clean.contains("开到");
+        }
+        if (AC_TEMP_REL_PREFIX_PATTERN.matcher(clean).matches()) {
+            return true;
+        }
+        if (AC_TEMP_REL_PATTERN.matcher(clean).matches()) {
+            return clean.contains("空调") || clean.contains("温度") || clean.contains("度")
+                    || clean.contains("调暖") || clean.contains("调冷") || clean.contains("调凉") || clean.contains("调热");
+        }
+        return false;
+    }
+
     /**
      * Determine whether a single cleaned utterance is a concrete actionable car/media/navigation command
      * (and NOT a general QA/chit-chat query). Used for client-side fallback when LLM omits tool calls.
@@ -117,7 +177,7 @@ public final class AiIntentArbiter {
         if (QUESTION_EXCLUSION_PATTERN.matcher(clean).matches()) {
             return false;
         }
-        if (isMediaCommand(clean)) {
+        if (isMediaCommand(clean) || isAcTempCommand(clean)) {
             return true;
         }
         if (NAVI_ACTION_PATTERN.matcher(clean).matches() && clean.length() <= 24) {
@@ -266,6 +326,11 @@ public final class AiIntentArbiter {
         // Direct media actions (zero latency, multi-channel dispatch, works offline & with 3rd-party players)
         if (isMediaCommand(t)) {
             return Decision.DIRECT_MEDIA_ACTION;
+        }
+
+        // Direct AC temperature actions (0ms hardware bus on 820A via BaseACV2Control, NLU fallback on E03)
+        if (isAcTempCommand(t)) {
+            return Decision.DIRECT_AC_TEMP_ACTION;
         }
 
         if (forceLlm || continuousChat) {

@@ -211,8 +211,8 @@ public final class CloudAsrClient {
         String boundary = "----XiaokaAiAsr" + System.currentTimeMillis();
         HttpURLConnection conn = (HttpURLConnection) new URL(cfg.asrUrl).openConnection();
         conn.setRequestMethod("POST");
-        conn.setConnectTimeout(Math.min(cfg.connectTimeoutMs, 3500));
-        conn.setReadTimeout(6000);
+        conn.setConnectTimeout(Math.max(cfg.connectTimeoutMs, 6000));
+        conn.setReadTimeout(10000);
         conn.setDoOutput(true);
         conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
         String key = !TextUtils.isEmpty(cfg.asrApiKey) ? cfg.asrApiKey : cfg.apiKey;

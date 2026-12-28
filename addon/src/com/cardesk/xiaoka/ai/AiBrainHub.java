@@ -317,6 +317,43 @@ public final class AiBrainHub {
                 StockBridge.handleMediaCommand(clean, true, resetMediaTurn);
                 break;
 
+            case DIRECT_AC_TEMP_ACTION:
+                sAiActiveForTurn = true;
+                sHoldingVrIdle = false;
+                final java.util.concurrent.atomic.AtomicBoolean acResetGuard =
+                        new java.util.concurrent.atomic.AtomicBoolean(false);
+                final Runnable resetAcTurn = new Runnable() {
+                    @Override
+                    public void run() {
+                        if (acResetGuard.compareAndSet(false, true)) {
+                            if (turnId == sTurnSeq.get()) {
+                                sAiActiveForTurn = false;
+                                sHoldingVrIdle = false;
+                                MAIN.postDelayed(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        if (turnId == sTurnSeq.get() && !sAiActiveForTurn) {
+                                            StockBridge.dismissFlowWindowOnly();
+                                        }
+                                    }
+                                }, 500L);
+                            }
+                        }
+                    }
+                };
+                if (StockBridge.handleAcTempCommand(clean, sLastMicPosition, true, resetAcTurn)) {
+                    sHoldingVrIdle = true;
+                    MAIN.postDelayed(resetAcTurn, 3000L);
+                } else {
+                    // Direct hardware AC control unavailable (e.g. E03 or engine off): cleanly fallback to stock NLU
+                    sAiActiveForTurn = false;
+                    sHoldingVrIdle = false;
+                    if (fromCloudAsr) {
+                        dispatchSequentialNluCommands(new String[]{clean}, turnId);
+                    }
+                }
+                break;
+
             case OPEN_AI_CONFIG:
                 sAiActiveForTurn = true;
                 sHoldingVrIdle = false;
@@ -499,7 +536,12 @@ public final class AiBrainHub {
             @Override
             public void run() {
                 if (turnId != sTurnSeq.get()) return;
-                LlmClient.chatStream(userText, seat, new LlmClient.Callback() {
+                LlmClient.chatStream(userText, seat, new LlmClient.CancelCheck() {
+                    @Override
+                    public boolean isCancelled() {
+                        return turnId != sTurnSeq.get();
+                    }
+                }, new LlmClient.Callback() {
                     @Override
                     public void onPartialText(String fullSoFar) {
                         if (turnId != sTurnSeq.get()) return;
@@ -793,7 +835,8 @@ public final class AiBrainHub {
                         return;
                     }
                     Log.i(TAG, "Dispatching sequential command [" + cmd + "]");
-                    if (!StockBridge.handleMediaCommand(cmd, false)) {
+                    if (!StockBridge.handleMediaCommand(cmd, false)
+                            && !StockBridge.handleAcTempCommand(cmd, sLastMicPosition, false, null)) {
                         StockBridge.sendTextToNlu(cmd);
                     }
                     if (isLast) {

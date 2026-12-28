@@ -47,8 +47,8 @@ public final class AiConfig {
     // Continuous dialogue & safety
     public int continuousDialogSec = 8;
     public int drivingBriefSpeedKmh = 5;
-    public int connectTimeoutMs = 3000;
-    public int readTimeoutMs = 15000;
+    public int connectTimeoutMs = 8000;
+    public int readTimeoutMs = 25000;
 
     // TTS: "stock" (XCTtsService offline) or "cloud_stream" (OpenAI-compatible /audio/speech)
     public String ttsMode = "stock";
@@ -102,8 +102,8 @@ public final class AiConfig {
             cfg.asrLanguage = obj.optString("asr_language", "zh");
             cfg.continuousDialogSec = obj.optInt("continuous_dialog_sec", 8);
             cfg.drivingBriefSpeedKmh = obj.optInt("driving_brief_speed_kmh", 5);
-            cfg.connectTimeoutMs = obj.optInt("connect_timeout_ms", 3000);
-            cfg.readTimeoutMs = obj.optInt("read_timeout_ms", 15000);
+            cfg.connectTimeoutMs = obj.optInt("connect_timeout_ms", 8000);
+            cfg.readTimeoutMs = obj.optInt("read_timeout_ms", 25000);
             cfg.ttsMode = obj.optString("tts_mode", "stock");
             cfg.ttsUrl = obj.optString("tts_url", "");
             cfg.ttsApiKey = obj.optString("tts_api_key", "");

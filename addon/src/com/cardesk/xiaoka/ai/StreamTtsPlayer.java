@@ -91,8 +91,8 @@ public final class StreamTtsPlayer {
 
         HttpURLConnection conn = (HttpURLConnection) new URL(cfg.ttsUrl).openConnection();
         conn.setRequestMethod("POST");
-        conn.setConnectTimeout(cfg.connectTimeoutMs);
-        conn.setReadTimeout(cfg.readTimeoutMs);
+        conn.setConnectTimeout(Math.max(cfg.connectTimeoutMs, 5000));
+        conn.setReadTimeout(Math.max(cfg.readTimeoutMs, 12000));
         conn.setDoOutput(true);
         conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
         String key = !TextUtils.isEmpty(cfg.ttsApiKey) ? cfg.ttsApiKey : cfg.apiKey;
