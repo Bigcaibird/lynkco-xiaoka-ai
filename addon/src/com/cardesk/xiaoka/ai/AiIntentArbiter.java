@@ -74,10 +74,12 @@ public final class AiIntentArbiter {
             "(打开|关闭|开启|关上|升起|降下|调高|调低|增大|减小|播放|暂停|停止|导航|回家|去公司)");
 
     private static final Pattern CONNECTORS_SPLIT = Pattern.compile(
-            "[,，、;；!！\n\r]+|(?:顺便|并且|而且|同时|然后|再帮我|顺路|另外|还要|以及|还有|再把|再)");
+            "[,，、;；!！\n\r]+|(?:顺便|并且|而且|同时|然后|再帮我|然后再|顺路|另外|还要|以及|还有|再把)");
 
     private static final Pattern VERBS_SPLIT = Pattern.compile(
-            "(打开|关闭|开启|关上|升起|降下|调高|调低|增大|减小|播放|暂停|停止|搜索|搜一下|导航到|去)");
+            "(?:打开|开启|开一下|关闭|关上|关掉|关了|升起|降下|调高|调低|调到|调至|设为|设到|开到|调大|调小|"
+            + "增大|减小|加大|升高|降低|切换|切到|播放|暂停|停止|下一首|上一首|切歌|静音|取消静音|搜索|搜一下|导航到|"
+            + "(?<![开关闭])(?:开|关)(?=(?:空调|车窗|天窗|遮阳帘|座椅|主驾|副驾|外循环|内循环|除霜|除雾|雨刮|氛围灯|后视镜)))");
 
     private static final String[] DOMAIN_KEYWORDS = {
             "空调", "车窗", "天窗", "遮阳帘", "座椅", "加热", "通风", "音乐", "歌",
@@ -284,6 +286,12 @@ public final class AiIntentArbiter {
                     int start = splitIndices.get(i);
                     int end = (i + 1 < splitIndices.size()) ? splitIndices.get(i + 1) : cleanPart.length();
                     String sub = cleanCommand(cleanPart.substring(start, end));
+                    // Handle "把温度调到24度" following "打开空调": if prefix before verb is "把温度"/"温度" attach it
+                    if (i > 0 && sub.startsWith("调到") || sub.startsWith("调至") || sub.startsWith("设为") || sub.startsWith("设到") || sub.startsWith("开到")) {
+                        if (!sub.contains("温度") && !sub.contains("空调") && !sub.contains("风量") && sub.contains("度")) {
+                            sub = "温度" + sub;
+                        }
+                    }
                     if (sub.length() >= 2) {
                         res.add(sub);
                     }

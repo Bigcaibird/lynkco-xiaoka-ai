@@ -28,6 +28,7 @@ public final class AiBrainHub {
     public static final String ACTION_AI_CMD = "com.cardesk.xiaoka.AI_CMD";
 
     private static final ExecutorService LLM_EXEC = Executors.newSingleThreadExecutor();
+    private static final ExecutorService CAR_EXEC = Executors.newSingleThreadExecutor();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final AtomicInteger sTurnSeq = new AtomicInteger(0);
 
@@ -54,6 +55,16 @@ public final class AiBrainHub {
         StockBridge.init(ctx);
         AiConfig cfg = AiConfig.reload();
         registerControlReceiver(ctx.getApplicationContext());
+        // Warm up 820A BaseACV2Control & VehicleV2Manager async Car.create() bindings on background thread
+        if (!StockBridge.isE03()) {
+            final Context appCtx = ctx.getApplicationContext();
+            CAR_EXEC.execute(new Runnable() {
+                @Override
+                public void run() {
+                    LocalCarController.warmup(appCtx);
+                }
+            });
+        }
         if (!TextUtils.isEmpty(cfg.customWakeupWord)) {
             MAIN.postDelayed(new Runnable() {
                 @Override
@@ -235,10 +246,16 @@ public final class AiBrainHub {
             return;
         }
 
-        final int turnId = sTurnSeq.incrementAndGet();
         final String clean = text.trim();
+        long nowMs = System.currentTimeMillis();
+        // Deduplicate rapid identical final ASR callbacks from stock engine (< 800ms)
+        if (clean.equals(sLastFinalAsr) && (nowMs - sLastFinalAsrMs) < 800L) {
+            Log.i(TAG, "Ignoring duplicate final ASR within 800ms: '" + clean + "'");
+            return;
+        }
+        final int turnId = sTurnSeq.incrementAndGet();
         sLastFinalAsr = clean;
-        sLastFinalAsrMs = System.currentTimeMillis();
+        sLastFinalAsrMs = nowMs;
         sStockDomainHandled = false;
         sAiActiveForTurn = false;
         sPendingNluFinishMs = 0L;
@@ -289,8 +306,9 @@ public final class AiBrainHub {
         switch (decision) {
             case DIRECT_MEDIA_ACTION:
                 sAiActiveForTurn = true;
-                sHoldingVrIdle = false;
-                sInternalNluActiveUntilMs = Math.max(sInternalNluActiveUntilMs, System.currentTimeMillis() + 3000L);
+                sHoldingVrIdle = true;
+                // Do NOT open sInternalNluActiveUntilMs unconditionally here — prevents stock NLU for the raw
+                // utterance from executing a duplicate action. StockBridge will only open NLU if E03 falls back.
                 final java.util.concurrent.atomic.AtomicBoolean mediaResetGuard =
                         new java.util.concurrent.atomic.AtomicBoolean(false);
                 final Runnable resetMediaTurn = new Runnable() {
@@ -304,7 +322,11 @@ public final class AiBrainHub {
                                     @Override
                                     public void run() {
                                         if (turnId == sTurnSeq.get() && !sAiActiveForTurn) {
-                                            StockBridge.dismissFlowWindowOnly();
+                                            if (sInternalNluDispatch || System.currentTimeMillis() < sPendingNluFinishMs) {
+                                                StockBridge.dismissFlowWindowOnly();
+                                            } else {
+                                                StockBridge.closeFlowWindow();
+                                            }
                                         }
                                     }
                                 }, 500L);
@@ -319,7 +341,7 @@ public final class AiBrainHub {
 
             case DIRECT_AC_TEMP_ACTION:
                 sAiActiveForTurn = true;
-                sHoldingVrIdle = false;
+                sHoldingVrIdle = true;
                 final java.util.concurrent.atomic.AtomicBoolean acResetGuard =
                         new java.util.concurrent.atomic.AtomicBoolean(false);
                 final Runnable resetAcTurn = new Runnable() {
@@ -333,7 +355,8 @@ public final class AiBrainHub {
                                     @Override
                                     public void run() {
                                         if (turnId == sTurnSeq.get() && !sAiActiveForTurn) {
-                                            StockBridge.dismissFlowWindowOnly();
+                                            // Full local hardware execution: abort stock VR session cleanly to prevent "操作超时"
+                                            StockBridge.closeFlowWindow();
                                         }
                                     }
                                 }, 500L);
@@ -341,32 +364,54 @@ public final class AiBrainHub {
                         }
                     }
                 };
-                if (StockBridge.handleAcTempCommand(clean, sLastMicPosition, true, resetAcTurn)) {
-                    sHoldingVrIdle = true;
-                    MAIN.postDelayed(resetAcTurn, 3000L);
-                } else {
-                    // Direct hardware AC control unavailable (e.g. E03 or engine off): cleanly fallback to stock NLU
-                    sAiActiveForTurn = false;
-                    sHoldingVrIdle = false;
-                    if (fromCloudAsr) {
-                        dispatchSequentialNluCommands(new String[]{clean}, turnId);
+                final int acSeat = sLastMicPosition;
+                CAR_EXEC.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (turnId != sTurnSeq.get()) return;
+                        boolean ok = StockBridge.handleAcTempCommand(clean, acSeat, true, resetAcTurn);
+                        if (ok) {
+                            MAIN.postDelayed(resetAcTurn, 3500L);
+                        } else {
+                            MAIN.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    if (turnId != sTurnSeq.get()) return;
+                                    // Direct hardware AC control unavailable (e.g. E03 or engine off): cleanly fallback to stock NLU
+                                    sAiActiveForTurn = false;
+                                    sHoldingVrIdle = false;
+                                    if (fromCloudAsr) {
+                                        dispatchSequentialNluCommands(new String[]{clean}, turnId, null);
+                                    }
+                                }
+                            });
+                        }
                     }
-                }
+                });
                 break;
 
             case DIRECT_MULTI_CAR_ACTION:
-                List<String> multiCmds = AiIntentArbiter.extractPureMultiCommands(clean);
+                final List<String> multiCmds = AiIntentArbiter.extractPureMultiCommands(clean);
                 if (!multiCmds.isEmpty()) {
                     sAiActiveForTurn = true;
                     sHoldingVrIdle = true;
-                    String[] cmdsArr = multiCmds.toArray(new String[0]);
-                    dispatchSequentialNluCommands(cmdsArr, turnId);
-                    StringBuilder joined = new StringBuilder();
+                    final String[] cmdsArr = multiCmds.toArray(new String[0]);
+                    final StringBuilder joined = new StringBuilder();
                     for (String c : cmdsArr) {
                         if (joined.length() > 0) joined.append("、");
                         joined.append(c);
                     }
-                    speakAndContinue("好的，已为您执行：" + joined + "。", false, true, turnId);
+                    final boolean contChat = sContinuousChatMode;
+                    dispatchSequentialNluCommands(cmdsArr, turnId, new DispatchCallback() {
+                        @Override
+                        public void onFinished(boolean usedStockNlu, int successCount) {
+                            if (turnId != sTurnSeq.get()) return;
+                            String spoken = (successCount > 0 || usedStockNlu)
+                                    ? ("好的，已为您执行：" + joined + "。")
+                                    : "抱歉，当前车辆状态暂不支持执行这些指令。";
+                            speakAndContinue(spoken, contChat, usedStockNlu, turnId);
+                        }
+                    });
                 }
                 break;
 
@@ -500,6 +545,7 @@ public final class AiBrainHub {
         if (!TextUtils.isEmpty(display)) {
             String d = display.trim();
             if (d.equals("我在") || d.equals("我在呢") || d.equals("在呢") || d.equals("请说")
+                    || d.equals("来了") || d.equals("我在听") || d.equals("嗯哼")
                     || d.equals("您好") || d.equals("你好") || d.equals("请吩咐") || d.equals("您请说")
                     || d.startsWith("我在") || d.startsWith("在呢") || d.contains("我在，请说")) {
                 return true;
@@ -508,6 +554,7 @@ public final class AiBrainHub {
         if (!TextUtils.isEmpty(read)) {
             String r = read.trim();
             if (r.equals("我在") || r.equals("我在呢") || r.equals("在呢") || r.equals("请说")
+                    || r.equals("来了") || r.equals("我在听") || r.equals("嗯哼")
                     || r.equals("您好") || r.equals("你好") || r.equals("请吩咐") || r.equals("您请说")
                     || r.startsWith("我在") || r.startsWith("在呢") || r.contains("我在，请说")) {
                 return true;
@@ -516,11 +563,24 @@ public final class AiBrainHub {
         return false;
     }
 
+    /** Called by StockBridge when a media fallback actually dispatches sendTextToNlu(). */
+    public static void markInternalNluUsed() {
+        long now = System.currentTimeMillis();
+        sInternalNluDispatch = true;
+        sInternalNluActiveUntilMs = Math.max(sInternalNluActiveUntilMs, now + 4500L);
+        sPendingNluFinishMs = Math.max(sPendingNluFinishMs, now + 2600L);
+    }
+
     /** Hook 4 helper: check if stock PresenterManager should suppress speech dispatch during AI turns. */
     public static boolean shouldSuppressStockSpeechMsg(Object vrMsg) {
+        // CRITICAL: On 820A, ALL SYSTEM messages (wakeup, ASR, ReadTTS, VRState) flow through
+        // XKPresenterManager.getSpeechMsg(). Never suppress hasSystem() here — Hooks 2/3/5/6/11 handle them.
+        if (StockBridge.isSystemVrMsg(vrMsg)) {
+            return false;
+        }
         long now = System.currentTimeMillis();
         if (now < sInternalNluActiveUntilMs) {
-            Log.i(TAG, "Permitting stock XKPresenterManager.getSpeechMsg during active internal dispatch window (remaining "
+            Log.i(TAG, "Permitting stock XKPresenterManager.getSpeechMsg during active internal NLU window (remaining "
                     + (sInternalNluActiveUntilMs - now) + "ms)");
             onVrMsg(vrMsg);
             return false;
@@ -577,20 +637,19 @@ public final class AiBrainHub {
                             toolCalls.addAll(embedded);
                         }
 
-                        // 2. Execute parsed tool calls (batches all NLU commands into one sequential dispatch)
-                        String toolSummary = executeToolCalls(toolCalls, turnId);
+                        // 2. Parse tool calls into immediate actions (amap_navigate) + batched car/media commands
+                        final List<String> batchedCmds = new ArrayList<>();
+                        String toolSummary = collectToolCalls(toolCalls, batchedCmds);
 
                         // 3. Fallback: If no tool call executed, extract concrete actionable car/media/navi commands
-                        // (covers BOTH compound multi-commands AND single car-control commands when LLM replies verbally without tool_calls)
-                        if (TextUtils.isEmpty(toolSummary)) {
+                        if (TextUtils.isEmpty(toolSummary) && batchedCmds.isEmpty()) {
                             List<String> actionableCmds = AiIntentArbiter.extractActionableCommands(userText);
                             if (!actionableCmds.isEmpty()) {
                                 Log.i(TAG, "LLM returned no valid tool call, fallback extractor found "
                                         + actionableCmds.size() + " actionable command(s) -> dispatching!");
-                                String[] cmds = actionableCmds.toArray(new String[0]);
-                                dispatchSequentialNluCommands(cmds, turnId);
+                                batchedCmds.addAll(actionableCmds);
                                 StringBuilder joined = new StringBuilder();
-                                for (String c : cmds) {
+                                for (String c : actionableCmds) {
                                     if (joined.length() > 0) joined.append("、");
                                     joined.append(AiIntentArbiter.cleanCommand(c));
                                 }
@@ -599,13 +658,38 @@ public final class AiBrainHub {
                         }
 
                         // 4. Sanitize and resolve spoken response
-                        String cleanReply = sanitizeLlmReply(finalReply);
+                        final String cleanReply = sanitizeLlmReply(finalReply);
+                        final String finalToolSummary = toolSummary;
+                        final boolean shouldContinue = sContinuousChatMode;
+
+                        if (!batchedCmds.isEmpty()) {
+                            dispatchSequentialNluCommands(batchedCmds.toArray(new String[0]), turnId, new DispatchCallback() {
+                                @Override
+                                public void onFinished(boolean usedStockNlu, int successCount) {
+                                    if (turnId != sTurnSeq.get()) return;
+                                    String spoken;
+                                    if (successCount > 0 || usedStockNlu) {
+                                        if (TextUtils.isEmpty(cleanReply) || isRefusalOrStrayReply(cleanReply)
+                                                || hasLeakedToolArtifacts(cleanReply)) {
+                                            spoken = !TextUtils.isEmpty(finalToolSummary) ? finalToolSummary : "好的，已为您执行。";
+                                        } else {
+                                            spoken = cleanReply;
+                                        }
+                                    } else {
+                                        spoken = "抱歉，当前车辆状态暂不支持执行这些指令。";
+                                    }
+                                    speakAndContinue(spoken, shouldContinue, usedStockNlu, turnId);
+                                }
+                            });
+                            return;
+                        }
+
                         String spoken;
-                        boolean executedAction = !TextUtils.isEmpty(toolSummary);
+                        boolean executedAction = !TextUtils.isEmpty(finalToolSummary);
                         if (executedAction) {
                             if (TextUtils.isEmpty(cleanReply) || isRefusalOrStrayReply(cleanReply)
                                     || hasLeakedToolArtifacts(cleanReply)) {
-                                spoken = toolSummary;
+                                spoken = finalToolSummary;
                             } else {
                                 spoken = cleanReply;
                             }
@@ -615,8 +699,7 @@ public final class AiBrainHub {
                             // Never falsely claim "已为您处理完成" when neither tool nor text succeeded
                             spoken = "抱歉，刚刚没有成功执行指令，请再说一次。";
                         }
-                        boolean shouldContinue = sContinuousChatMode;
-                        speakAndContinue(spoken, shouldContinue, executedAction, turnId);
+                        speakAndContinue(spoken, shouldContinue, false, turnId);
                     }
 
                     @Override
@@ -702,10 +785,9 @@ public final class AiBrainHub {
         return "null".equals(val) ? "" : val;
     }
 
-    private static String executeToolCalls(List<LlmClient.ToolCall> calls, int turnId) {
+    private static String collectToolCalls(List<LlmClient.ToolCall> calls, List<String> batchedNluCmds) {
         if (calls == null || calls.isEmpty()) return "";
         StringBuilder summary = new StringBuilder();
-        List<String> batchedNluCmds = new ArrayList<>();
         for (LlmClient.ToolCall tc : calls) {
             if (tc == null || TextUtils.isEmpty(tc.name)) continue;
             try {
@@ -792,9 +874,6 @@ public final class AiBrainHub {
                 Log.w(TAG, "Tool execution failed for " + tc.name + ": " + t.getMessage());
             }
         }
-        if (!batchedNluCmds.isEmpty()) {
-            dispatchSequentialNluCommands(batchedNluCmds.toArray(new String[0]), turnId);
-        }
         return summary.toString();
     }
 
@@ -825,88 +904,110 @@ public final class AiBrainHub {
         return s;
     }
 
-    private static void executeSceneMacro(String macroName, int turnId) {
+    private interface DispatchCallback {
+        void onFinished(boolean usedStockNlu, int successCount);
+    }
+
+    private static void executeSceneMacro(final String macroName, final int turnId) {
         String[] cmds = AiConfig.get().sceneMacros.get(macroName);
         if (cmds == null || cmds.length == 0) return;
         sHoldingVrIdle = true;
-        dispatchSequentialNluCommands(cmds, turnId);
-        speakAndContinue("已为您开启" + macroName + "。", false, true, turnId);
+        dispatchSequentialNluCommands(cmds, turnId, new DispatchCallback() {
+            @Override
+            public void onFinished(boolean usedStockNlu, int successCount) {
+                if (turnId != sTurnSeq.get()) return;
+                speakAndContinue("已为您开启" + macroName + "。", false, usedStockNlu, turnId);
+            }
+        });
     }
 
     private static void dispatchSequentialNluCommands(final String[] cmds, final int turnId) {
-        if (cmds == null || cmds.length == 0) return;
+        dispatchSequentialNluCommands(cmds, turnId, null);
+    }
+
+    private static void dispatchSequentialNluCommands(final String[] cmds, final int turnId, final DispatchCallback cb) {
+        if (cmds == null || cmds.length == 0) {
+            if (cb != null) MAIN.post(new Runnable() { @Override public void run() { cb.onFinished(false, 0); } });
+            return;
+        }
         java.util.LinkedHashSet<String> dedup = new java.util.LinkedHashSet<>();
         for (String rawCmd : cmds) {
             if (TextUtils.isEmpty(rawCmd)) continue;
             String c = AiIntentArbiter.cleanCommand(rawCmd);
             if (!TextUtils.isEmpty(c)) dedup.add(c);
         }
-        if (dedup.isEmpty()) return;
+        if (dedup.isEmpty()) {
+            if (cb != null) MAIN.post(new Runnable() { @Override public void run() { cb.onFinished(false, 0); } });
+            return;
+        }
         final List<String> cleaned = new ArrayList<>(dedup);
-
-        // Adaptive spacing: local hardware/media execution takes <5ms (250ms spacing),
-        // while stock cloud NLU fallback needs ~2200ms spacing to prevent OneCloud single-session timeout.
-        long now = System.currentTimeMillis();
-        long perCmdEstimateMs = StockBridge.isE03() ? 2200L : 400L;
-        long worstSpanMs = (cleaned.size() - 1) * 2200L;
-        long totalDurationMs = worstSpanMs + 8000L;
-        sInternalNluActiveUntilMs = Math.max(sInternalNluActiveUntilMs, now + totalDurationMs);
-        sPendingNluFinishMs = Math.max(sPendingNluFinishMs, now + (cleaned.size() - 1) * perCmdEstimateMs + 2600L);
-        sInternalNluDispatch = true;
+        final int seat = sLastMicPosition;
         Log.i(TAG, "Starting sequential dispatch for " + cleaned.size()
                 + " deduplicated command(s), turn=" + turnId);
 
-        dispatchNextCommand(cleaned, 0, turnId);
-    }
-
-    private static void dispatchNextCommand(final List<String> cmds, final int index, final int turnId) {
-        if (turnId != sTurnSeq.get()) {
-            Log.i(TAG, "Stopping stale sequential dispatch at idx=" + index + " from turn=" + turnId);
-            return;
-        }
-        if (index >= cmds.size()) {
-            MAIN.postDelayed(new Runnable() {
-                @Override
-                public void run() {
-                    if (turnId == sTurnSeq.get()) {
-                        sInternalNluDispatch = false;
-                        Log.i(TAG, "Sequential dispatch completed (turn=" + turnId + ")");
-                    }
-                }
-            }, 1500L);
-            return;
-        }
-
-        final String cmd = cmds.get(index);
-        MAIN.post(new Runnable() {
+        // Execute on CAR_EXEC so internal Thread.sleep(500L) in BaseACV2Control / VehicleV2Manager never blocks UI.
+        // Only open sInternalNluActiveUntilMs / sInternalNluDispatch when a command ACTUALLY falls back to sendTextToNlu,
+        // preventing stock OneCloud NLU for the original utterance from executing a duplicate command!
+        CAR_EXEC.execute(new Runnable() {
             @Override
             public void run() {
-                if (turnId != sTurnSeq.get()) {
-                    Log.i(TAG, "Skipping stale sequential command [" + cmd + "] from turn=" + turnId);
-                    return;
-                }
-                Log.i(TAG, "Dispatching sequential command [" + cmd + "] (" + (index + 1) + "/" + cmds.size() + ")");
-                boolean handledLocally = StockBridge.handleMediaCommand(cmd, false)
-                        || LocalCarController.execute(StockBridge.getAppContext(), cmd, sLastMicPosition);
-                long nextDelayMs;
-                if (handledLocally) {
-                    nextDelayMs = 250L;
-                } else {
-                    StockBridge.sendTextToNlu(cmd);
-                    // Extend finish guard so stock cloud NLU has full time before window dismissal
-                    sPendingNluFinishMs = Math.max(sPendingNluFinishMs, System.currentTimeMillis() + 2600L);
-                    nextDelayMs = 2200L;
+                boolean usedStockNlu = false;
+                int successCount = 0;
+                for (int i = 0; i < cleaned.size(); i++) {
+                    if (turnId != sTurnSeq.get()) {
+                        Log.i(TAG, "Stopping stale sequential dispatch at idx=" + i + " from turn=" + turnId);
+                        return;
+                    }
+                    final String cmd = cleaned.get(i);
+                    Log.i(TAG, "Dispatching sequential command [" + cmd + "] (" + (i + 1) + "/" + cleaned.size() + ")");
+
+                    boolean handledLocally = StockBridge.handleMediaCommand(cmd, false)
+                            || LocalCarController.execute(StockBridge.getAppContext(), cmd, seat);
+                    if (handledLocally) {
+                        successCount++;
+                        if (i + 1 < cleaned.size()) {
+                            try { Thread.sleep(180L); } catch (InterruptedException ignored) { return; }
+                        }
+                    } else {
+                        usedStockNlu = true;
+                        long now = System.currentTimeMillis();
+                        sInternalNluDispatch = true;
+                        sInternalNluActiveUntilMs = Math.max(sInternalNluActiveUntilMs, now + 4500L);
+                        sPendingNluFinishMs = Math.max(sPendingNluFinishMs, now + 2600L);
+                        if (StockBridge.sendTextToNlu(cmd)) {
+                            successCount++;
+                        }
+                        if (i + 1 < cleaned.size()) {
+                            try { Thread.sleep(2200L); } catch (InterruptedException ignored) { return; }
+                        }
+                    }
                 }
 
-                if (index + 1 < cmds.size()) {
+                final boolean finalUsedNlu = usedStockNlu;
+                final int finalSuccess = successCount;
+                if (finalUsedNlu) {
                     MAIN.postDelayed(new Runnable() {
                         @Override
                         public void run() {
-                            dispatchNextCommand(cmds, index + 1, turnId);
+                            if (turnId == sTurnSeq.get()) {
+                                sInternalNluDispatch = false;
+                                Log.i(TAG, "Sequential NLU dispatch completed (turn=" + turnId + ")");
+                            }
                         }
-                    }, nextDelayMs);
+                    }, 2200L);
                 } else {
-                    dispatchNextCommand(cmds, index + 1, turnId);
+                    Log.i(TAG, "Sequential local dispatch completed (turn=" + turnId + ", count=" + finalSuccess + ")");
+                }
+
+                if (cb != null) {
+                    MAIN.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (turnId == sTurnSeq.get()) {
+                                cb.onFinished(finalUsedNlu, finalSuccess);
+                            }
+                        }
+                    });
                 }
             }
         });
@@ -928,6 +1029,11 @@ public final class AiBrainHub {
                         @Override
                         public void run() {
                             if (myTurn != sTurnSeq.get()) return;
+                            long stillNeed = sPendingNluFinishMs - System.currentTimeMillis();
+                            if (stillNeed > 100L) {
+                                MAIN.postDelayed(this, stillNeed);
+                                return;
+                            }
                             sAiActiveForTurn = false;
                             sHoldingVrIdle = false;
                             StockBridge.startListening();
@@ -953,6 +1059,7 @@ public final class AiBrainHub {
                                 // so stock NLU commands dispatched in this turn are never cancelled mid-flight.
                                 StockBridge.dismissFlowWindowOnly();
                             } else {
+                                // Cleanly abort stock VR session so Native vrService never hangs and emits "操作超时"
                                 StockBridge.closeFlowWindow();
                             }
                         }

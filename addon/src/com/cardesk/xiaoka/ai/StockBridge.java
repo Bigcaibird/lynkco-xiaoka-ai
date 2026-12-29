@@ -488,6 +488,16 @@ public final class StockBridge {
         return sb.toString();
     }
 
+    /** Check whether a stock Speech$VRmsg carries a SYSTEM message (wakeup/ASR/ReadTTS/VRState). */
+    public static boolean isSystemVrMsg(Object vrMsg) {
+        if (vrMsg == null) return false;
+        try {
+            return Boolean.TRUE.equals(vrMsg.getClass().getMethod("hasSystem").invoke(vrMsg));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     /** Check whether a stock Speech$VRmsg carries a concrete actionable domain (not just system/chat). */
     public static boolean isActionableStockDomain(Object vrMsg) {
         if (vrMsg == null) return false;
@@ -605,6 +615,7 @@ public final class StockBridge {
             @Override
             public void run() {
                 if (!callMediaCenterPlay(1, "", "", text)) {
+                    AiBrainHub.markInternalNluUsed();
                     sendTextToNlu(text);
                 }
             }
@@ -616,6 +627,7 @@ public final class StockBridge {
             @Override
             public void run() {
                 if (sIsE03) {
+                    AiBrainHub.markInternalNluUsed();
                     if (!sendTextToNlu(text)) {
                         dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY);
                     }
@@ -632,6 +644,7 @@ public final class StockBridge {
             @Override
             public void run() {
                 if (sIsE03) {
+                    AiBrainHub.markInternalNluUsed();
                     if (!sendTextToNlu(text)) {
                         dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE);
                     }
@@ -648,6 +661,7 @@ public final class StockBridge {
             @Override
             public void run() {
                 if (sIsE03) {
+                    AiBrainHub.markInternalNluUsed();
                     if (!sendTextToNlu(text)) {
                         dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT);
                     }
@@ -664,6 +678,7 @@ public final class StockBridge {
             @Override
             public void run() {
                 if (sIsE03) {
+                    AiBrainHub.markInternalNluUsed();
                     if (!sendTextToNlu(text)) {
                         dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS);
                     }
@@ -680,6 +695,7 @@ public final class StockBridge {
             @Override
             public void run() {
                 if (!callMediaCenterPlayCtrlCollect(0, favorited)) {
+                    AiBrainHub.markInternalNluUsed();
                     sendTextToNlu(text);
                 }
             }
@@ -691,6 +707,7 @@ public final class StockBridge {
             @Override
             public void run() {
                 if (!callMediaCenterPlay(-1, kw, "", text)) {
+                    AiBrainHub.markInternalNluUsed();
                     sendTextToNlu(text);
                 }
             }
