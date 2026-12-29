@@ -354,6 +354,22 @@ public final class AiBrainHub {
                 }
                 break;
 
+            case DIRECT_MULTI_CAR_ACTION:
+                List<String> multiCmds = AiIntentArbiter.extractPureMultiCommands(clean);
+                if (!multiCmds.isEmpty()) {
+                    sAiActiveForTurn = true;
+                    sHoldingVrIdle = true;
+                    String[] cmdsArr = multiCmds.toArray(new String[0]);
+                    dispatchSequentialNluCommands(cmdsArr, turnId);
+                    StringBuilder joined = new StringBuilder();
+                    for (String c : cmdsArr) {
+                        if (joined.length() > 0) joined.append("、");
+                        joined.append(c);
+                    }
+                    speakAndContinue("好的，已为您执行：" + joined + "。", false, true, turnId);
+                }
+                break;
+
             case OPEN_AI_CONFIG:
                 sAiActiveForTurn = true;
                 sHoldingVrIdle = false;
@@ -587,7 +603,8 @@ public final class AiBrainHub {
                         String spoken;
                         boolean executedAction = !TextUtils.isEmpty(toolSummary);
                         if (executedAction) {
-                            if (TextUtils.isEmpty(cleanReply) || isRefusalOrStrayReply(cleanReply)) {
+                            if (TextUtils.isEmpty(cleanReply) || isRefusalOrStrayReply(cleanReply)
+                                    || hasLeakedToolArtifacts(cleanReply)) {
                                 spoken = toolSummary;
                             } else {
                                 spoken = cleanReply;
@@ -781,14 +798,25 @@ public final class AiBrainHub {
         return summary.toString();
     }
 
+    private static boolean hasLeakedToolArtifacts(String text) {
+        if (TextUtils.isEmpty(text)) return false;
+        return text.contains("{") || text.contains("}") || text.contains("[") || text.contains("]")
+                || text.contains("tool_call") || text.contains("exec_car_commands")
+                || text.contains("amap_navigate") || text.contains("run_scene_macro");
+    }
+
     /** Strip leaked tool_call / think XML tags and stray JSON punctuation from models like Qwen2.5. */
     private static String sanitizeLlmReply(String raw) {
         if (TextUtils.isEmpty(raw)) return "";
         String s = raw;
         s = s.replaceAll("(?s)<tool_call>.*?</tool_call>", "");
         s = s.replaceAll("(?s)<think>.*?</think>", "");
+        s = s.replaceAll("(?s)```(?:json)?.*?```", "");
         s = s.replaceAll("</?tool_call>", "");
         s = s.replaceAll("</?think>", "");
+        // Strip dangling braces/brackets/quotes leaked on line boundaries by Qwen2.5-7B
+        s = s.replaceAll("(?m)^\\s*[\\{\\}\\[\\],]+\\s*$", "");
+        s = s.replaceAll("[\\{\\}\\[\\]]+$", "");
         s = s.trim();
         // If only stray JSON brackets/punctuation remain (e.g. "}" or "}]"), treat as empty
         if (s.replaceAll("[\\s\\{\\}\\[\\],:;\"']+", "").isEmpty()) {
@@ -807,52 +835,81 @@ public final class AiBrainHub {
 
     private static void dispatchSequentialNluCommands(final String[] cmds, final int turnId) {
         if (cmds == null || cmds.length == 0) return;
-        List<String> cleaned = new ArrayList<>();
+        java.util.LinkedHashSet<String> dedup = new java.util.LinkedHashSet<>();
         for (String rawCmd : cmds) {
             if (TextUtils.isEmpty(rawCmd)) continue;
             String c = AiIntentArbiter.cleanCommand(rawCmd);
-            if (!TextUtils.isEmpty(c)) cleaned.add(c);
+            if (!TextUtils.isEmpty(c)) dedup.add(c);
         }
-        if (cleaned.isEmpty()) return;
+        if (dedup.isEmpty()) return;
+        final List<String> cleaned = new ArrayList<>(dedup);
 
+        // Adaptive spacing: local hardware/media execution takes <5ms (250ms spacing),
+        // while stock cloud NLU fallback needs ~2200ms spacing to prevent OneCloud single-session timeout.
         long now = System.currentTimeMillis();
-        long dispatchSpanMs = (cleaned.size() - 1) * 850L;
-        long totalDurationMs = (cleaned.size() * 850L) + 8000L;
+        long perCmdEstimateMs = StockBridge.isE03() ? 2200L : 400L;
+        long worstSpanMs = (cleaned.size() - 1) * 2200L;
+        long totalDurationMs = worstSpanMs + 8000L;
         sInternalNluActiveUntilMs = Math.max(sInternalNluActiveUntilMs, now + totalDurationMs);
-        sPendingNluFinishMs = Math.max(sPendingNluFinishMs, now + dispatchSpanMs + 2500L);
+        sPendingNluFinishMs = Math.max(sPendingNluFinishMs, now + (cleaned.size() - 1) * perCmdEstimateMs + 2600L);
         sInternalNluDispatch = true;
-        Log.i(TAG, "Starting sequential NLU dispatch for " + cleaned.size()
-                + " command(s), active window " + totalDurationMs + "ms, finishGuard=" + (dispatchSpanMs + 2500L) + "ms, turn=" + turnId);
+        Log.i(TAG, "Starting sequential dispatch for " + cleaned.size()
+                + " deduplicated command(s), turn=" + turnId);
 
-        for (int i = 0; i < cleaned.size(); i++) {
-            final String cmd = cleaned.get(i);
-            final boolean isLast = (i == cleaned.size() - 1);
+        dispatchNextCommand(cleaned, 0, turnId);
+    }
+
+    private static void dispatchNextCommand(final List<String> cmds, final int index, final int turnId) {
+        if (turnId != sTurnSeq.get()) {
+            Log.i(TAG, "Stopping stale sequential dispatch at idx=" + index + " from turn=" + turnId);
+            return;
+        }
+        if (index >= cmds.size()) {
             MAIN.postDelayed(new Runnable() {
                 @Override
                 public void run() {
-                    if (turnId != sTurnSeq.get()) {
-                        Log.i(TAG, "Skipping stale sequential command [" + cmd + "] from turn=" + turnId);
-                        return;
-                    }
-                    Log.i(TAG, "Dispatching sequential command [" + cmd + "]");
-                    if (!StockBridge.handleMediaCommand(cmd, false)
-                            && !StockBridge.handleAcTempCommand(cmd, sLastMicPosition, false, null)) {
-                        StockBridge.sendTextToNlu(cmd);
-                    }
-                    if (isLast) {
-                        MAIN.postDelayed(new Runnable() {
-                            @Override
-                            public void run() {
-                                if (turnId == sTurnSeq.get()) {
-                                    sInternalNluDispatch = false;
-                                    Log.i(TAG, "Sequential NLU dispatch completed");
-                                }
-                            }
-                        }, 2500L);
+                    if (turnId == sTurnSeq.get()) {
+                        sInternalNluDispatch = false;
+                        Log.i(TAG, "Sequential dispatch completed (turn=" + turnId + ")");
                     }
                 }
-            }, i * 850L);
+            }, 1500L);
+            return;
         }
+
+        final String cmd = cmds.get(index);
+        MAIN.post(new Runnable() {
+            @Override
+            public void run() {
+                if (turnId != sTurnSeq.get()) {
+                    Log.i(TAG, "Skipping stale sequential command [" + cmd + "] from turn=" + turnId);
+                    return;
+                }
+                Log.i(TAG, "Dispatching sequential command [" + cmd + "] (" + (index + 1) + "/" + cmds.size() + ")");
+                boolean handledLocally = StockBridge.handleMediaCommand(cmd, false)
+                        || LocalCarController.execute(StockBridge.getAppContext(), cmd, sLastMicPosition);
+                long nextDelayMs;
+                if (handledLocally) {
+                    nextDelayMs = 250L;
+                } else {
+                    StockBridge.sendTextToNlu(cmd);
+                    // Extend finish guard so stock cloud NLU has full time before window dismissal
+                    sPendingNluFinishMs = Math.max(sPendingNluFinishMs, System.currentTimeMillis() + 2600L);
+                    nextDelayMs = 2200L;
+                }
+
+                if (index + 1 < cmds.size()) {
+                    MAIN.postDelayed(new Runnable() {
+                        @Override
+                        public void run() {
+                            dispatchNextCommand(cmds, index + 1, turnId);
+                        }
+                    }, nextDelayMs);
+                } else {
+                    dispatchNextCommand(cmds, index + 1, turnId);
+                }
+            }
+        });
     }
 
     private static void speakAndContinue(
@@ -883,6 +940,11 @@ public final class AiBrainHub {
                         @Override
                         public void run() {
                             if (myTurn != sTurnSeq.get()) return;
+                            long stillNeed = sPendingNluFinishMs - System.currentTimeMillis();
+                            if (stillNeed > 100L) {
+                                MAIN.postDelayed(this, stillNeed);
+                                return;
+                            }
                             boolean keepNlu = preserveNluSession || sInternalNluDispatch;
                             sAiActiveForTurn = false;
                             sHoldingVrIdle = false;

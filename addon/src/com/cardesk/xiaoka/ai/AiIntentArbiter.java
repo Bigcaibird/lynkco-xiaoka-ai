@@ -22,6 +22,7 @@ public final class AiIntentArbiter {
         LOCAL_SCENE_MACRO,
         DIRECT_MEDIA_ACTION,
         DIRECT_AC_TEMP_ACTION,
+        DIRECT_MULTI_CAR_ACTION,
         EAGER_LLM,
         ALLOW_STOCK_WITH_FALLBACK
     }
@@ -196,6 +197,33 @@ public final class AiIntentArbiter {
         return false;
     }
 
+    /**
+     * Extract a pure, unambiguous multi-command list (size >= 2) where EVERY split clause is a concrete
+     * actionable car/media/navigation command and the utterance contains no QA/fuzzy intent.
+     * Allows 0ms local execution without LLM round-trip, weak-network timeouts, or Qwen tag leaks.
+     */
+    public static List<String> extractPureMultiCommands(String text) {
+        List<String> empty = new ArrayList<>();
+        if (TextUtils.isEmpty(text)) return empty;
+        String whole = text.trim();
+        if (WHOLE_SENTENCE_QUESTION_PATTERN.matcher(whole).matches()) return empty;
+        if (SMART_QA_OR_FUZZY.matcher(whole).matches()) return empty;
+
+        List<String> all = extractSequentialCommands(whole);
+        if (all.size() < 2) return empty;
+
+        java.util.LinkedHashSet<String> dedup = new java.util.LinkedHashSet<>();
+        for (String sub : all) {
+            if (!isLikelyActionableCarCommand(sub)) {
+                // Any non-actionable clause (e.g. conversational / fuzzy part) -> let LLM handle the whole utterance
+                return empty;
+            }
+            dedup.add(sub);
+        }
+        if (dedup.size() < 2) return empty;
+        return new ArrayList<>(dedup);
+    }
+
     /** Filter extracted sequential commands down to only concrete actionable car/media/navigation commands. */
     public static List<String> extractActionableCommands(String text) {
         List<String> actionable = new ArrayList<>();
@@ -207,11 +235,13 @@ public final class AiIntentArbiter {
             return actionable;
         }
         List<String> all = extractSequentialCommands(whole);
+        java.util.LinkedHashSet<String> dedup = new java.util.LinkedHashSet<>();
         for (String cmd : all) {
             if (isLikelyActionableCarCommand(cmd)) {
-                actionable.add(cmd);
+                dedup.add(cmd);
             }
         }
+        actionable.addAll(dedup);
         return actionable;
     }
 
@@ -331,6 +361,12 @@ public final class AiIntentArbiter {
         // Direct AC temperature actions (0ms hardware bus on 820A via BaseACV2Control, NLU fallback on E03)
         if (isAcTempCommand(t)) {
             return Decision.DIRECT_AC_TEMP_ACTION;
+        }
+
+        // Pure unambiguous multi-command car/media/navi utterances (e.g. "关闭座椅加热打开空调")
+        // Execute locally in 0ms without LLM latency, weak-network timeouts, or Qwen leaked JSON braces.
+        if (!extractPureMultiCommands(t).isEmpty()) {
+            return Decision.DIRECT_MULTI_CAR_ACTION;
         }
 
         if (forceLlm || continuousChat) {
