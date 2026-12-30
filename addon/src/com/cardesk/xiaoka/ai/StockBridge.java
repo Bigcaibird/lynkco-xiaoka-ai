@@ -156,6 +156,7 @@ public final class StockBridge {
     }
 
     private static void closeFlowWindowInternal(final boolean abortVrEngine) {
+        AiBrainHub.resetAskFlowSeed();
         MAIN.post(new Runnable() {
             @Override
             public void run() {

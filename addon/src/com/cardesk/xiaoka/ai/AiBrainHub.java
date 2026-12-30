@@ -48,6 +48,12 @@ public final class AiBrainHub {
     private static volatile long sInternalNluActiveUntilMs = 0L;
     private static volatile long sPendingNluFinishMs = 0L;
     private static volatile boolean sSuppressedStockInTurn = false;
+    private static volatile long s820aAskFlowSeededAtMs = 0L;
+
+    /** Called by StockBridge when floating window closes, so next debug op=ask can seed once if needed. */
+    public static void resetAskFlowSeed() {
+        s820aAskFlowSeededAtMs = 0L;
+    }
 
     /** Hook 0: called at the end of XKApplication.onCreate(). */
     public static void init(Context ctx) {
@@ -1183,19 +1189,26 @@ public final class AiBrainHub {
                             StockBridge.openFlowWindow();
                             if (!StockBridge.isE03()) {
                                 // 820A XKFlowWindowManager requires at least 1 TTS item in adapter before ASR item.
-                                MAIN.postDelayed(new Runnable() {
-                                    @Override
-                                    public void run() {
-                                        StockBridge.showAiBubbleText("我在呢");
-                                    }
-                                }, 120L);
+                                // Only seed "我在呢" once per open session (or after 15s idle) so back-to-back op=ask
+                                // tests don't spam "我在呢" bubbles underneath every command in flow-db.
+                                long now = android.os.SystemClock.elapsedRealtime();
+                                boolean needSeed = (s820aAskFlowSeededAtMs == 0L) || (now - s820aAskFlowSeededAtMs) > 15000L;
+                                s820aAskFlowSeededAtMs = now;
+                                if (needSeed) {
+                                    MAIN.postDelayed(new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            StockBridge.showAiBubbleText("我在呢");
+                                        }
+                                    }, 120L);
+                                }
                                 MAIN.postDelayed(new Runnable() {
                                     @Override
                                     public void run() {
                                         StockBridge.showAsrBubbleText(text);
                                         onAsrText(text, 2);
                                     }
-                                }, 260L);
+                                }, needSeed ? 260L : 80L);
                             } else {
                                 StockBridge.showAsrBubbleText(text);
                                 onAsrText(text, 2);

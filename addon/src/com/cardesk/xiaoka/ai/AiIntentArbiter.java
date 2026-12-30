@@ -99,6 +99,16 @@ public final class AiIntentArbiter {
             + "多久|多少钱|介绍一下|科普|原理|区别|对比|好不好|怎么样|建议|攻略|规划|推荐|查一下|"
             + "讲个|讲一个|笑话|故事|天气|怎么操作|怎么用|怎么开|怎么关|[吗么？\\?]).*");
 
+    private static final Pattern NEGATION_EXCLUSION_PATTERN = Pattern.compile(
+            ".*(?:千万别|千万不要|没让你|先别|别再|不要|不用|不必|不想|别).{0,6}(?:打开|开启|关闭|关上|关掉|升起|降下|调|设|开|关|播放|放|导航).*");
+
+    private static final Pattern SHARED_LEAD_VERB_PATTERN = Pattern.compile(
+            "^(打开|开启|关闭|关上|关掉|升起|降下|开|关)(.+)$");
+
+    private static final Pattern STOCK_REALTIME_QUERY_PATTERN = Pattern.compile(
+            "^(?:今天|明天|后天|现在|外面|室外|车外|本地)?(?:会)?(?:下雨|下雪|天气|气温|几度|几点|几号|星期几|周几).*|"
+            + ".*(?:到.{1,10}还[要有]多久|还[要有]多久到).*");
+
     private static final Pattern ACTIONABLE_VERB_PATTERN = Pattern.compile(
             "(?:(?:^|[把再帮请顺])(?:开|关)|打开|开启|关闭|关上|关掉|升起|降下|开到|关到|调高|调低|升高|降低|调暖|调凉|"
             + "调到|调至|设为|设到|增大|减小|加大|调大|调小|大一点|小一点|高一点|低一点|切换|静音|取消静音|"
@@ -114,8 +124,10 @@ public final class AiIntentArbiter {
             ".*(?:音量|声音|亮度|风量|风速|车窗|天窗|座椅|导航|音乐|歌曲|视频|电台|收音机|速度|车速|限速|里程|续航|电量|油量|气温|天气|湿度|角度).*");
 
     private static final Pattern AC_TEMP_ABS_PATTERN = Pattern.compile(
-            "^(?:(?:主驾|副驾|驾驶位|左边|左侧|右边|右侧|全车|双区|前排|我这边|这边)?(?:的)?)?"
+            "^(?:打开|开启|开)?"
+            + "(?:(?:主驾|副驾|驾驶位|左边|左侧|右边|右侧|全车|双区|前排|我这边|这边)?(?:的)?)?"
             + "(?:(?:空调|温度|空调温度)(?:的)?(?:温度)?)?"
+            + "(?:打开|开启)?"
             + "(?:调到|调至|设为|设到|设成|开到|定到|调成|调为|调|设)?\\s*"
             + "([123][0-9](?:\\.[05])?|(?:十[五六七八九]|[一二三][十]?[一二三四五六七八九]?)(?:点[五5])?)\\s*度(?:吧|啊|哦|呢|啦)?$");
 
@@ -131,23 +143,27 @@ public final class AiIntentArbiter {
             + "(?:一点|一些|一格|一下|[零一两二三四五半0-9]+(?:\\.[05]|点[五5])?度)?(?:的)?(?:空调)?温度(?:吧|啊|哦|呢|啦)?$");
 
     private static final Pattern AC_TEMP_EXTREME_PATTERN = Pattern.compile(
-            "^(?:(?:主驾|副驾|驾驶位|左边|左侧|右边|右侧|全车|双区|前排)?(?:的)?)?"
+            "^(?:打开|开启|开)?"
+            + "(?:(?:主驾|副驾|驾驶位|左边|左侧|右边|右侧|全车|双区|前排)?(?:的)?)?"
             + "(?:空调|温度|空调温度)(?:的)?(?:温度)?"
+            + "(?:打开|开启)?"
             + "(?:调到|调至|设为|设到|开到|调成)?(?:最低|最冷|最高|最热)(?:温度|度)?$");
 
     /**
      * Detect whether a single cleaned utterance is a concrete AC temperature adjustment command
-     * (e.g. "空调调到24度", "把主驾温度调高两度", "温度低一点", "副驾22.5度", "空调调到最低").
+     * (e.g. "空调调到24度", "打开空调24度", "把主驾温度调高两度", "温度低一点", "副驾22.5度", "空调调到最低").
      */
     public static boolean isAcTempCommand(String text) {
         if (TextUtils.isEmpty(text)) return false;
         String whole = text.trim();
         if (WHOLE_SENTENCE_QUESTION_PATTERN.matcher(whole).matches()) return false;
+        if (NEGATION_EXCLUSION_PATTERN.matcher(whole).matches()) return false;
         if (MULTI_INTENT_CONNECTORS.matcher(whole).matches()) return false;
         if (whole.contains("，") || whole.contains(",") || whole.contains("、")) return false;
         String clean = cleanCommand(whole);
         if (TextUtils.isEmpty(clean) || clean.length() < 3 || clean.length() > 22) return false;
         if (QUESTION_EXCLUSION_PATTERN.matcher(clean).matches()) return false;
+        if (NEGATION_EXCLUSION_PATTERN.matcher(clean).matches()) return false;
         if (AC_TEMP_NON_TEMP_EXCLUSION.matcher(clean).matches()) return false;
 
         if (AC_TEMP_EXTREME_PATTERN.matcher(clean).matches()) {
@@ -178,7 +194,8 @@ public final class AiIntentArbiter {
         if (TextUtils.isEmpty(clean) || clean.length() < 2) {
             return false;
         }
-        if (QUESTION_EXCLUSION_PATTERN.matcher(clean).matches()) {
+        if (QUESTION_EXCLUSION_PATTERN.matcher(clean).matches()
+                || NEGATION_EXCLUSION_PATTERN.matcher(clean).matches()) {
             return false;
         }
         if (isMediaCommand(clean) || isAcTempCommand(clean)) {
@@ -210,6 +227,7 @@ public final class AiIntentArbiter {
         if (TextUtils.isEmpty(text)) return empty;
         String whole = text.trim();
         if (WHOLE_SENTENCE_QUESTION_PATTERN.matcher(whole).matches()) return empty;
+        if (NEGATION_EXCLUSION_PATTERN.matcher(whole).matches()) return empty;
         if (SMART_QA_OR_FUZZY.matcher(whole).matches()) return empty;
 
         List<String> all = extractSequentialCommands(whole);
@@ -234,7 +252,8 @@ public final class AiIntentArbiter {
             return actionable;
         }
         String whole = text.trim();
-        if (WHOLE_SENTENCE_QUESTION_PATTERN.matcher(whole).matches()) {
+        if (WHOLE_SENTENCE_QUESTION_PATTERN.matcher(whole).matches()
+                || NEGATION_EXCLUSION_PATTERN.matcher(whole).matches()) {
             return actionable;
         }
         List<String> all = extractSequentialCommands(whole);
@@ -286,7 +305,11 @@ public final class AiIntentArbiter {
                 for (int i = 0; i < splitIndices.size(); i++) {
                     int start = splitIndices.get(i);
                     int end = (i + 1 < splitIndices.size()) ? splitIndices.get(i + 1) : cleanPart.length();
-                    String sub = cleanCommand(cleanPart.substring(start, end));
+                    String rawSub = cleanPart.substring(start, end);
+                    if (i + 1 < splitIndices.size()) {
+                        rawSub = rawSub.replaceAll("[和跟]+$", "");
+                    }
+                    String sub = cleanCommand(rawSub);
                     // Handle "把温度调到24度" following "打开空调": if prefix before verb is "把温度"/"温度" attach it
                     if (i > 0 && (sub.startsWith("调到") || sub.startsWith("调至") || sub.startsWith("设为") || sub.startsWith("设到") || sub.startsWith("开到"))) {
                         if (!sub.contains("温度") && !sub.contains("空调") && !sub.contains("风量") && sub.contains("度")) {
@@ -294,9 +317,12 @@ public final class AiIntentArbiter {
                         }
                     }
                     if (sub.length() >= 2) {
-                        res.add(sub);
+                        expandSharedVerbConjunction(sub, res);
                     }
                 }
+            } else if (splitIndices.size() == 1 && splitIndices.get(0) == 0
+                    && (cleanPart.contains("和") || cleanPart.contains("跟"))) {
+                expandSharedVerbConjunction(cleanPart, res);
             } else if (splitIndices.size() == 1 && splitIndices.get(0) >= 3) {
                 int vStart = splitIndices.get(0);
                 String before = cleanPart.substring(0, vStart).trim();
@@ -336,10 +362,51 @@ public final class AiIntentArbiter {
         return res;
     }
 
+    /**
+     * Expand shared-verb conjunctions like "打开车窗和天窗" -> ["打开车窗", "打开天窗"],
+     * or keep the original clause unchanged if any split target is not a car domain keyword.
+     */
+    private static void expandSharedVerbConjunction(String clause, List<String> out) {
+        if (TextUtils.isEmpty(clause) || clause.length() < 2) return;
+        if (clause.contains("和") || clause.contains("跟")) {
+            Matcher leadVerb = SHARED_LEAD_VERB_PATTERN.matcher(clause);
+            if (leadVerb.matches()) {
+                String verb = leadVerb.group(1);
+                String rest = leadVerb.group(2);
+                String[] targets = rest.split("[和跟]");
+                if (targets.length >= 2 && targets.length <= 4) {
+                    List<String> cand = new ArrayList<>();
+                    boolean allDomain = true;
+                    for (String tgt : targets) {
+                        String tClean = cleanCommand(tgt);
+                        boolean hasKw = false;
+                        for (String kw : DOMAIN_KEYWORDS) {
+                            if (tClean.contains(kw)) {
+                                hasKw = true;
+                                break;
+                            }
+                        }
+                        if (!hasKw || tClean.length() < 2) {
+                            allDomain = false;
+                            break;
+                        }
+                        cand.add(verb + tClean);
+                    }
+                    if (allDomain) {
+                        out.addAll(cand);
+                        return;
+                    }
+                }
+            }
+        }
+        out.add(clause);
+    }
+
     private static final Pattern SMART_QA_OR_FUZZY = Pattern.compile(
             ".*(为什么|怎么|什么是|什么意思|帮我查|查一下|推荐|讲个|讲一个|翻译|算一下|算算|计算|等于几|是多少|是谁|哪位|介绍一下|科普|限号|限行|"
+            + "会不会|要不要|需不需要|能不能|可以吗|有没有|是不是|多久|多少钱|几[个度点时天年次档]|哪[里儿个位些]|"
             + "好不好|怎么样|区别|对比|攻略|计划|规划|路线推荐|故事|笑话|冷笑话|诗|百科|新闻|"
-            + "有点冷|有点热|好冷|好热|太闷|透透气|好困|有点吵|脚冷|吹脸|不舒服|心情).*");
+            + "有点冷|有点热|好冷|好热|太闷|透透气|好困|有点吵|太吵|好吵|脚冷|吹脸|不舒服|心情|[吗么？\\?]$).*");
 
     /** Shared helper for LocalCarController: detect questions, fuzzy comfort, or multi-intent connectors. */
     public static boolean isQuestionOrFuzzy(String text) {
@@ -431,9 +498,12 @@ public final class AiIntentArbiter {
         }
 
         // Multi-intent (connectors, punctuation, or multiple action verbs) or fuzzy comfort / QA -> eager LLM
+        // Preserve stock real-time weather/time/ETA queries for native head-unit cards.
         boolean multiPunctuation = t.length() >= 6
                 && (t.contains("，") || t.contains(",") || t.contains("、"));
-        if (multiPunctuation || MULTI_INTENT_CONNECTORS.matcher(t).matches() || SMART_QA_OR_FUZZY.matcher(t).matches()) {
+        boolean isSmartQa = SMART_QA_OR_FUZZY.matcher(t).matches()
+                && !STOCK_REALTIME_QUERY_PATTERN.matcher(t).matches();
+        if (multiPunctuation || MULTI_INTENT_CONNECTORS.matcher(t).matches() || isSmartQa) {
             return Decision.EAGER_LLM;
         }
 
