@@ -22,6 +22,7 @@ public final class AiIntentArbiter {
         LOCAL_SCENE_MACRO,
         DIRECT_MEDIA_ACTION,
         DIRECT_AC_TEMP_ACTION,
+        DIRECT_LOCAL_CAR_ACTION,
         DIRECT_MULTI_CAR_ACTION,
         EAGER_LLM,
         ALLOW_STOCK_WITH_FALLBACK
@@ -89,7 +90,7 @@ public final class AiIntentArbiter {
 
     private static final Pattern WHOLE_SENTENCE_QUESTION_PATTERN = Pattern.compile(
             ".*(?:为什么|怎么回事|啥意思|什么意思|什么是|会不会|要不要|需不需要|能不能|可以吗|有没有|是不是|"
-            + "多久|多少钱|几[个度点时天年次]|哪[里儿个位些]|介绍一下|科普|原理|区别|对比|好不好|怎么样|"
+            + "多久|多少钱|几[个度点时天年次档]|哪[里儿个位些]|介绍一下|科普|原理|区别|对比|好不好|怎么样|"
             + "建议|攻略|规划|推荐|查一下|讲个|讲一个|笑话|故事|天气|怎么操作|怎么用|怎么开|怎么关|"
             + "[吗么？\\?]$).*");
 
@@ -287,7 +288,7 @@ public final class AiIntentArbiter {
                     int end = (i + 1 < splitIndices.size()) ? splitIndices.get(i + 1) : cleanPart.length();
                     String sub = cleanCommand(cleanPart.substring(start, end));
                     // Handle "把温度调到24度" following "打开空调": if prefix before verb is "把温度"/"温度" attach it
-                    if (i > 0 && sub.startsWith("调到") || sub.startsWith("调至") || sub.startsWith("设为") || sub.startsWith("设到") || sub.startsWith("开到")) {
+                    if (i > 0 && (sub.startsWith("调到") || sub.startsWith("调至") || sub.startsWith("设为") || sub.startsWith("设到") || sub.startsWith("开到"))) {
                         if (!sub.contains("温度") && !sub.contains("空调") && !sub.contains("风量") && sub.contains("度")) {
                             sub = "温度" + sub;
                         }
@@ -340,6 +341,44 @@ public final class AiIntentArbiter {
             + "好不好|怎么样|区别|对比|攻略|计划|规划|路线推荐|故事|笑话|冷笑话|诗|百科|新闻|"
             + "有点冷|有点热|好冷|好热|太闷|透透气|好困|有点吵|脚冷|吹脸|不舒服|心情).*");
 
+    /** Shared helper for LocalCarController: detect questions, fuzzy comfort, or multi-intent connectors. */
+    public static boolean isQuestionOrFuzzy(String text) {
+        if (TextUtils.isEmpty(text)) return false;
+        String t = text.trim();
+        return WHOLE_SENTENCE_QUESTION_PATTERN.matcher(t).matches()
+                || QUESTION_EXCLUSION_PATTERN.matcher(t).matches()
+                || MULTI_INTENT_CONNECTORS.matcher(t).matches()
+                || SMART_QA_OR_FUZZY.matcher(t).matches();
+    }
+
+    /** True only for closed-set media playback controls (excludes open-vocabulary MEDIA_SEARCH_PLAY). */
+    public static boolean isClosedSetMediaCommand(String text) {
+        if (TextUtils.isEmpty(text)) return false;
+        String t = text.trim();
+        return MEDIA_FAVORITE_PLAY.matcher(t).matches()
+                || MEDIA_RESUME_PLAY.matcher(t).matches()
+                || MEDIA_PAUSE.matcher(t).matches()
+                || MEDIA_NEXT.matcher(t).matches()
+                || MEDIA_PREV.matcher(t).matches()
+                || MEDIA_COLLECT.matcher(t).matches()
+                || MEDIA_UNCOLLECT.matcher(t).matches();
+    }
+
+    /** True when stock ASR already clearly matched a closed-set zero-latency local command (skip Cloud ASR upload). */
+    public static boolean shouldBypassCloudAsr(String text) {
+        if (TextUtils.isEmpty(text)) return false;
+        Decision d = evaluate(text, false, false);
+        if (d == Decision.DIRECT_MEDIA_ACTION) {
+            // Do NOT bypass Cloud ASR for open-vocabulary song/artist search so Cloud ASR can still fix song titles
+            return isClosedSetMediaCommand(text);
+        }
+        return d == Decision.DIRECT_AC_TEMP_ACTION
+                || d == Decision.DIRECT_LOCAL_CAR_ACTION
+                || d == Decision.DIRECT_MULTI_CAR_ACTION
+                || d == Decision.LOCAL_SCENE_MACRO
+                || d == Decision.EXIT_CONTINUOUS_CHAT;
+    }
+
     public static Decision evaluate(String text, boolean forceLlm, boolean continuousChat) {
         if (TextUtils.isEmpty(text)) {
             return Decision.ALLOW_STOCK_WITH_FALLBACK;
@@ -375,6 +414,12 @@ public final class AiIntentArbiter {
         // Execute locally in 0ms without LLM latency, weak-network timeouts, or Qwen leaked JSON braces.
         if (!extractPureMultiCommands(t).isEmpty()) {
             return Decision.DIRECT_MULTI_CAR_ACTION;
+        }
+
+        // Single unambiguous car-control command on 820A (e.g. "打开车窗", "关闭空调", "打开座椅加热")
+        // Execute directly via LocalCarController on CAN bus (< 50ms for windows/seats, bypassing 2-3s cloud NLU/LLM).
+        if (!StockBridge.isE03() && LocalCarController.canHandle(t)) {
+            return Decision.DIRECT_LOCAL_CAR_ACTION;
         }
 
         if (forceLlm || continuousChat) {

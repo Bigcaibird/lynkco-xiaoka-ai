@@ -43,6 +43,12 @@ public final class LocalCarController {
             "(关闭|关上|关掉|关了|停掉|停止|取消|^关|升起|升上|升起来)");
     private static final Pattern OPEN_VERB = Pattern.compile(
             "(打开|开启|启动|开一下|^开|降下|降下来|放下)");
+    private static final Pattern NEGATION_PATTERN = Pattern.compile(
+            ".*(?:不要|别|不想|不用|没必要|千万别).*");
+    private static final Pattern AC_SUBFEATURE_EXCLUSION = Pattern.compile(
+            ".*(?:香氛|净化|制热|暖风|吹脚|吹脸|扫风|后排|度).*");
+    private static final Pattern BLOWER_LEVEL_PATTERN = Pattern.compile(
+            "([1-9]|[一二三四五六七八九])\\s*档");
 
     /** Warm up stock Car.create() async bindings on 820A startup so first voice command never sees mCarFunction == null. */
     public static void warmup(Context ctx) {
@@ -57,12 +63,120 @@ public final class LocalCarController {
     }
 
     /**
+     * Fast (< 1ms) check whether a single unambiguous utterance is handled by 820A local hardware control.
+     * Shares exact parsers with execute() to prevent canHandle==true / execute==false mismatches.
+     */
+    public static boolean canHandle(String rawCmd) {
+        if (TextUtils.isEmpty(rawCmd) || StockBridge.isE03()) {
+            return false;
+        }
+        String whole = rawCmd.trim();
+        if (whole.length() < 2 || whole.length() > 20) return false;
+        if (whole.contains("，") || whole.contains(",") || whole.contains("、")
+                || whole.contains("和") || whole.contains("跟")) {
+            return false;
+        }
+        if (NEGATION_PATTERN.matcher(whole).matches()) return false;
+        if (AiIntentArbiter.isQuestionOrFuzzy(whole)) return false;
+
+        String cmd = AiIntentArbiter.cleanCommand(whole);
+        if (TextUtils.isEmpty(cmd)) return false;
+        if (AiIntentArbiter.isAcTempCommand(cmd)) return true;
+
+        boolean isClose = CLOSE_VERB.matcher(cmd).find();
+        boolean isOpen = !isClose && OPEN_VERB.matcher(cmd).find();
+
+        if (isSeatHeatingCmd(cmd)) {
+            return resolveSeatLevelVal(cmd, true, isClose, isOpen) >= 0;
+        }
+        if (isSeatVentCmd(cmd)) {
+            return resolveSeatLevelVal(cmd, false, isClose, isOpen) >= 0;
+        }
+        if (cmd.contains("方向盘加热") && (isOpen || isClose)) return true;
+        if (isLoopModeActionCmd(cmd, isOpen, isClose)) return true;
+        if ((cmd.contains("除霜") || cmd.contains("除雾")) && (isOpen || isClose)) return true;
+        if ((cmd.contains("风量") || cmd.contains("风速")) && hasValidBlowerAction(cmd)) return true;
+        if (isAcPowerCmd(cmd, isOpen, isClose)) return true;
+        if (cmd.contains("遮阳帘") && resolveDormerEnum(cmd, isOpen, isClose) >= 0) return true;
+        if (cmd.contains("天窗")) {
+            if (cmd.contains("翘起") || cmd.contains("起翘")) return true;
+            if (resolveDormerEnum(cmd, isOpen, isClose) >= 0) return true;
+        }
+        if ((cmd.contains("车窗") || cmd.contains("窗户") || cmd.contains("主驾窗") || cmd.contains("副驾窗"))
+                && resolveWindowPercent(cmd, isOpen, isClose) >= 0) {
+            return true;
+        }
+        if (cmd.contains("氛围灯") && (isOpen || isClose)) return true;
+        if ((cmd.contains("HUD") || cmd.contains("hud") || cmd.contains("抬头显示")) && (isOpen || isClose)) return true;
+        if (cmd.contains("雨刮") && (isOpen || isClose)) return true;
+        if ((cmd.contains("后备箱") || cmd.contains("尾门")) && (isOpen || isClose)) return true;
+        return false;
+    }
+
+    private static boolean isSeatHeatingCmd(String cmd) {
+        return cmd.contains("座椅加热")
+                || (cmd.contains("加热") && (cmd.contains("座椅") || cmd.contains("主驾") || cmd.contains("副驾"))
+                    && !cmd.contains("方向盘"));
+    }
+
+    private static boolean isSeatVentCmd(String cmd) {
+        return cmd.contains("座椅通风")
+                || (cmd.contains("通风") && (cmd.contains("座椅") || cmd.contains("主驾") || cmd.contains("副驾")));
+    }
+
+    private static boolean isLoopModeActionCmd(String cmd, boolean isOpen, boolean isClose) {
+        if (!cmd.contains("内循环") && !cmd.contains("外循环")) return false;
+        return isOpen || isClose || cmd.contains("切换") || cmd.contains("切到") || cmd.contains("换成")
+                || cmd.equals("内循环") || cmd.equals("外循环");
+    }
+
+    private static boolean isAcPowerCmd(String cmd, boolean isOpen, boolean isClose) {
+        if (!isOpen && !isClose) return false;
+        if (AC_SUBFEATURE_EXCLUSION.matcher(cmd).matches()) return false;
+        return cmd.contains("空调") || cmd.contains("制冷")
+                || cmd.equalsIgnoreCase("打开ac") || cmd.equalsIgnoreCase("关闭ac");
+    }
+
+    private static boolean hasValidBlowerAction(String cmd) {
+        return cmd.contains("最大") || cmd.contains("最高") || cmd.contains("最小") || cmd.contains("最低")
+                || BLOWER_LEVEL_PATTERN.matcher(cmd).find()
+                || cmd.contains("调大") || cmd.contains("增大") || cmd.contains("加大")
+                || cmd.contains("调高") || cmd.contains("大一点") || cmd.contains("高一点")
+                || cmd.contains("调小") || cmd.contains("减小") || cmd.contains("调低")
+                || cmd.contains("小一点") || cmd.contains("低一点");
+    }
+
+    /** Returns -1 when invalid/unrecognized, 0 for OFF, or SEAT_HEAT_L1..L3 / SEAT_VENT_L1..L3. */
+    private static int resolveSeatLevelVal(String cmd, boolean isHeat, boolean isClose, boolean isOpen) {
+        if (isClose) return 0;
+        int level;
+        if (cmd.contains("三档") || cmd.contains("3档") || cmd.contains("最高") || cmd.contains("最大")) {
+            level = 3;
+        } else if (cmd.contains("二档") || cmd.contains("两档") || cmd.contains("2档") || cmd.contains("中档")) {
+            level = 2;
+        } else if (cmd.contains("一档") || cmd.contains("1档") || cmd.contains("最低") || cmd.contains("最小")) {
+            level = 1;
+        } else if (isOpen && !cmd.contains("档")) {
+            level = 1;
+        } else {
+            return -1;
+        }
+        if (isHeat) {
+            return (level == 3) ? SEAT_HEAT_L3 : (level == 2 ? SEAT_HEAT_L2 : SEAT_HEAT_L1);
+        }
+        return (level == 3) ? SEAT_VENT_L3 : (level == 2 ? SEAT_VENT_L2 : SEAT_VENT_L1);
+    }
+
+    /**
      * Try to execute a single cleaned car-control command directly via 820A local hardware APIs.
      * Must be called on a background thread.
      * @return true ONLY when the local hardware call succeeded (or state already matched target); false to fall back to stock NLU.
      */
     public static boolean execute(Context ctx, String rawCmd, int micPosition) {
         if (ctx == null || TextUtils.isEmpty(rawCmd) || StockBridge.isE03()) {
+            return false;
+        }
+        if (NEGATION_PATTERN.matcher(rawCmd).matches()) {
             return false;
         }
         String cmd = AiIntentArbiter.cleanCommand(rawCmd);
@@ -79,12 +193,12 @@ public final class LocalCarController {
         boolean isOpen = !isClose && OPEN_VERB.matcher(cmd).find();
 
         // 2. Seat heating (座椅加热)
-        if (cmd.contains("座椅加热") || (cmd.contains("加热") && (cmd.contains("座椅") || cmd.contains("主驾") || cmd.contains("副驾")) && !cmd.contains("方向盘"))) {
+        if (isSeatHeatingCmd(cmd)) {
             return handleSeatHeatOrVent(ctx, cmd, micPosition, true, isClose, isOpen);
         }
 
         // 3. Seat ventilation (座椅通风)
-        if (cmd.contains("座椅通风") || (cmd.contains("通风") && (cmd.contains("座椅") || cmd.contains("主驾") || cmd.contains("副驾")))) {
+        if (isSeatVentCmd(cmd)) {
             return handleSeatHeatOrVent(ctx, cmd, micPosition, false, isClose, isOpen);
         }
 
@@ -94,7 +208,7 @@ public final class LocalCarController {
         }
 
         // 5. Loop mode (内循环 / 外循环)
-        if (cmd.contains("内循环") || cmd.contains("外循环")) {
+        if (isLoopModeActionCmd(cmd, isOpen, isClose)) {
             boolean wantIn = cmd.contains("内循环");
             if (isClose) {
                 wantIn = !wantIn;
@@ -115,10 +229,8 @@ public final class LocalCarController {
         }
 
         // 8. AC / HVAC power & AUTO mode (打开空调 / 关闭空调 / 自动空调 / 压缩机)
-        if (cmd.contains("空调") || cmd.contains("制冷") || cmd.equalsIgnoreCase("打开ac") || cmd.equalsIgnoreCase("关闭ac")) {
-            if (isOpen || isClose) {
-                return handleAcPower(ctx, cmd, isOpen);
-            }
+        if (isAcPowerCmd(cmd, isOpen, isClose)) {
+            return handleAcPower(ctx, cmd, isOpen);
         }
 
         // 9. Sunshade curtain (遮阳帘) — uses stock enum (0=close, 1=open, 553844994=half)
@@ -241,8 +353,17 @@ public final class LocalCarController {
                     Log.i(TAG, "LocalCar HVAC already OFF (idempotent)");
                     return true;
                 }
-                try { cls.getMethod("closeAirConditionerAutoMode").invoke(ctrl); } catch (Throwable ignored) {}
-                try { cls.getMethod("closeAc").invoke(ctrl); } catch (Throwable ignored) {}
+                // Only invoke closeAuto/closeAc when actually ON to avoid redundant 500ms stock sleeps
+                try {
+                    if (Boolean.TRUE.equals(cls.getMethod("isAirConditionerAutoModeOn").invoke(ctrl))) {
+                        cls.getMethod("closeAirConditionerAutoMode").invoke(ctrl);
+                    }
+                } catch (Throwable ignored) {}
+                try {
+                    if (Boolean.TRUE.equals(cls.getMethod("isACOn").invoke(ctrl))) {
+                        cls.getMethod("closeAc").invoke(ctrl);
+                    }
+                } catch (Throwable ignored) {}
                 boolean ok = Boolean.TRUE.equals(cls.getMethod("closeHvac").invoke(ctrl));
                 Log.i(TAG, "LocalCar AC.closeHvac() ok=" + ok);
                 return ok;
@@ -305,25 +426,9 @@ public final class LocalCarController {
 
     private static boolean handleSeatHeatOrVent(
             Context ctx, String cmd, int micPosition, boolean isHeat, boolean isClose, boolean isOpen) {
-        int levelVal;
-        if (isClose) {
-            levelVal = 0;
-        } else {
-            int level = 1;
-            if (cmd.contains("三档") || cmd.contains("3档") || cmd.contains("最高") || cmd.contains("最大")) {
-                level = 3;
-            } else if (cmd.contains("二档") || cmd.contains("两档") || cmd.contains("2档") || cmd.contains("中档")) {
-                level = 2;
-            } else if (cmd.contains("一档") || cmd.contains("1档") || cmd.contains("最低") || cmd.contains("最小")) {
-                level = 1;
-            } else if (!isOpen) {
-                return false;
-            }
-            if (isHeat) {
-                levelVal = (level == 3) ? SEAT_HEAT_L3 : (level == 2 ? SEAT_HEAT_L2 : SEAT_HEAT_L1);
-            } else {
-                levelVal = (level == 3) ? SEAT_VENT_L3 : (level == 2 ? SEAT_VENT_L2 : SEAT_VENT_L1);
-            }
+        int levelVal = resolveSeatLevelVal(cmd, isHeat, isClose, isOpen);
+        if (levelVal < 0) {
+            return false;
         }
 
         String method;
@@ -365,7 +470,7 @@ public final class LocalCarController {
             } else if (cmd.contains("最小") || cmd.contains("最低")) {
                 targetLvl = minLvl;
             } else {
-                Matcher m = Pattern.compile("([1-9]|[一二三四五六七八九])\\s*档").matcher(cmd);
+                Matcher m = BLOWER_LEVEL_PATTERN.matcher(cmd);
                 if (m.find()) {
                     targetLvl = parseSmallDigit(m.group(1));
                 } else if (cmd.contains("调大") || cmd.contains("增大") || cmd.contains("加大")

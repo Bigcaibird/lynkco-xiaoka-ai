@@ -47,6 +47,7 @@ public final class AiBrainHub {
     private static volatile boolean sInternalNluDispatch = false;
     private static volatile long sInternalNluActiveUntilMs = 0L;
     private static volatile long sPendingNluFinishMs = 0L;
+    private static volatile boolean sSuppressedStockInTurn = false;
 
     /** Hook 0: called at the end of XKApplication.onCreate(). */
     public static void init(Context ctx) {
@@ -109,6 +110,7 @@ public final class AiBrainHub {
         sPendingNluFinishMs = 0L;
         sInternalNluDispatch = false;
         sInternalNluActiveUntilMs = 0L;
+        sSuppressedStockInTurn = false;
         sLastFinalAsr = "";
         sLastFinalAsrMs = 0L;
         StreamTtsPlayer.stop();
@@ -126,6 +128,7 @@ public final class AiBrainHub {
         sPendingNluFinishMs = 0L;
         sInternalNluDispatch = false;
         sInternalNluActiveUntilMs = 0L;
+        sSuppressedStockInTurn = false;
         sLastFinalAsr = "";
         sLastFinalAsrMs = 0L;
         StreamTtsPlayer.stop();
@@ -203,6 +206,7 @@ public final class AiBrainHub {
         sPendingNluFinishMs = 0L;
         sInternalNluDispatch = false;
         sInternalNluActiveUntilMs = 0L;
+        sSuppressedStockInTurn = false;
         sLastFinalAsr = "";
         sLastFinalAsrMs = 0L;
         StreamTtsPlayer.stop();
@@ -261,9 +265,17 @@ public final class AiBrainHub {
         sPendingNluFinishMs = 0L;
         sInternalNluDispatch = false;
         sInternalNluActiveUntilMs = 0L;
+        sSuppressedStockInTurn = false;
 
-        // If Cloud ASR takeover is enabled, transcribe captured 16kHz PCM first and override stock ASR.
+        // If Cloud ASR takeover is enabled, skip upload when stock ASR already clearly matched a local fast command
+        // (saves 0.8~1.5s round-trip on simple commands like "打开车窗" / "关闭空调" / "下一首").
         if (cfg.isCloudAsrReady() && StockBridge.isNetworkAvailable()) {
+            if (AiIntentArbiter.shouldBypassCloudAsr(clean)) {
+                CloudAsrClient.cancelCapture();
+                Log.i(TAG, "Bypassing Cloud ASR for clear local command: '" + clean + "'");
+                handleResolvedAsr(clean, false, turnId);
+                return;
+            }
             sAiActiveForTurn = true;
             sHoldingVrIdle = true;
             CloudAsrClient.stopAndTranscribe(clean, new CloudAsrClient.Callback() {
@@ -378,10 +390,57 @@ public final class AiBrainHub {
                                 public void run() {
                                     if (turnId != sTurnSeq.get()) return;
                                     // Direct hardware AC control unavailable (e.g. E03 or engine off): cleanly fallback to stock NLU
+                                    boolean suppressedStock = sSuppressedStockInTurn;
                                     sAiActiveForTurn = false;
                                     sHoldingVrIdle = false;
-                                    if (fromCloudAsr) {
-                                        dispatchSequentialNluCommands(new String[]{clean}, turnId, null);
+                                    if (fromCloudAsr || suppressedStock) {
+                                        // Permit stock NLU VRmsg & stock TTS/VR_IDLE directly without re-running local control
+                                        sInternalNluActiveUntilMs = Math.max(sInternalNluActiveUntilMs, System.currentTimeMillis() + 4500L);
+                                        StockBridge.sendTextToNlu(clean);
+                                    }
+                                }
+                            });
+                        }
+                    }
+                });
+                break;
+
+            case DIRECT_LOCAL_CAR_ACTION:
+                sAiActiveForTurn = true;
+                sHoldingVrIdle = true;
+                final int carSeat = sLastMicPosition;
+                final boolean carContChat = sContinuousChatMode;
+                final String carClean = AiIntentArbiter.cleanCommand(clean);
+                CAR_EXEC.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (turnId != sTurnSeq.get()) return;
+                        long t0 = System.currentTimeMillis();
+                        boolean ok = LocalCarController.execute(StockBridge.getAppContext(), carClean, carSeat);
+                        long costMs = System.currentTimeMillis() - t0;
+                        Log.i(TAG, "DIRECT_LOCAL_CAR_ACTION '" + carClean + "' ok=" + ok + " cost=" + costMs + "ms");
+                        if (ok) {
+                            MAIN.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    if (turnId != sTurnSeq.get()) return;
+                                    // Full local execution succeeded: speak brief confirmation and abort stock VR session cleanly
+                                    speakAndContinue("好的，已为您" + carClean + "。", carContChat, false, turnId);
+                                }
+                            });
+                        } else {
+                            MAIN.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    if (turnId != sTurnSeq.get()) return;
+                                    // Hardware unavailable or safety-blocked (e.g. moving trunk): cleanly fall back to stock NLU
+                                    // without re-running LocalCarController and without blocking stock safety TTS or VR_IDLE.
+                                    boolean suppressedStock = sSuppressedStockInTurn;
+                                    sAiActiveForTurn = false;
+                                    sHoldingVrIdle = false;
+                                    if (fromCloudAsr || suppressedStock) {
+                                        sInternalNluActiveUntilMs = Math.max(sInternalNluActiveUntilMs, System.currentTimeMillis() + 4500L);
+                                        StockBridge.sendTextToNlu(clean);
                                     }
                                 }
                             });
@@ -515,6 +574,7 @@ public final class AiBrainHub {
             return false;
         }
         if (sAiActiveForTurn || sInternalNluDispatch || System.currentTimeMillis() < sPendingNluFinishMs) {
+            sSuppressedStockInTurn = true;
             Log.i(TAG, "Suppressing stock ReadTTS (AI/internal NLU owns turn): " + display);
             return true;
         }
@@ -586,6 +646,7 @@ public final class AiBrainHub {
             return false;
         }
         if (sAiActiveForTurn && !sInternalNluDispatch) {
+            sSuppressedStockInTurn = true;
             Log.i(TAG, "Suppressing stock XKPresenterManager.getSpeechMsg dispatch during active AI turn");
             return true;
         }
@@ -597,6 +658,7 @@ public final class AiBrainHub {
     /** Hook 6: called from XKSystemLogic.handleVrStateChange(InfoVRstate). state 0 = VR_IDLE. */
     public static boolean shouldHoldVrIdle(int state) {
         if (state == 0 && sHoldingVrIdle) {
+            sSuppressedStockInTurn = true;
             Log.d(TAG, "Holding VR_IDLE while AI Brain is active");
             return true;
         }
